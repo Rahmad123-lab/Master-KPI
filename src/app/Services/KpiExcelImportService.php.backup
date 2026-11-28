@@ -1,0 +1,682 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\KpiAssessment;
+use App\Models\KpiAssessmentDetail;
+use App\Models\KpiPeriod;
+use App\Models\User;
+use Illuminate\Support\Facades\DB;
+use PhpOffice\PhpSpreadsheet\IOFactory;
+use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
+use RuntimeException;
+
+class KpiExcelImportService
+{
+    /**
+     * Preview dan validasi Excel KPI historis.
+     *
+     * Pencocokan karyawan:
+     * - Nama Summary (kolom D) -> master karyawan.
+     * - NIK Summary (kolom C) -> identitas sheet individu (A1).
+     *
+     * Preview tidak menyimpan data ke database.
+     */
+    public function preview(string $filePath, KpiPeriod $period): array
+    {
+        if (!is_file($filePath)) {
+            throw new RuntimeException('File Excel tidak ditemukan.');
+        }
+
+        $reader = IOFactory::createReaderForFile($filePath);
+        $reader->setReadDataOnly(true);
+
+        $sheetNames = $reader->listWorksheetNames($filePath);
+
+        if (!in_array('Summary', $sheetNames, true)) {
+            throw new RuntimeException(
+                'Sheet Summary tidak ditemukan dalam file Excel.'
+            );
+        }
+
+        /*
+         * 1. Baca Summary.
+         */
+        $reader->setLoadSheetsOnly(['Summary']);
+        $spreadsheet = $reader->load($filePath);
+
+        try {
+            $summary = $spreadsheet->getSheetByName('Summary');
+
+            if (!$summary) {
+                throw new RuntimeException(
+                    'Sheet Summary tidak dapat dibaca.'
+                );
+            }
+
+            $summaryRows = $this->readSummaryRows($summary);
+        } finally {
+            $spreadsheet->disconnectWorksheets();
+            unset($spreadsheet);
+        }
+
+        if (empty($summaryRows)) {
+            throw new RuntimeException(
+                'Tidak ditemukan data karyawan pada sheet Summary.'
+            );
+        }
+
+        /*
+         * 2. Ambil seluruh master karyawan.
+         *
+         * Pencocokan master menggunakan nama, bukan NIK Excel.
+         * Status aktif/nonaktif tidak membatasi import historis.
+         */
+        $employees = User::query()
+            ->where('role', 'employee')
+            ->get();
+
+        $employeesByName = $employees->groupBy(
+            fn ($employee) => $this->normalizeName($employee->name)
+        );
+
+        /*
+         * 3. Ambil seluruh NIK dari Summary.
+         *
+         * NIK ini hanya digunakan untuk mencari sheet detail.
+         */
+        $niks = collect($summaryRows)
+            ->pluck('nik')
+            ->unique()
+            ->values();
+
+        /*
+         * 4. Baca sheet individu berdasarkan NIK pada A1.
+         */
+        $nikToDetails = [];
+        $duplicateSheetNiks = [];
+
+        foreach ($sheetNames as $sheetName) {
+            if ($sheetName === 'Summary') {
+                continue;
+            }
+
+            $reader->setLoadSheetsOnly([$sheetName]);
+            $individualSpreadsheet = $reader->load($filePath);
+
+            try {
+                $sheet = $individualSpreadsheet->getSheet(0);
+
+                $identity = $this->normalizeNik(
+                    $sheet->getCell('A1')->getFormattedValue()
+                );
+
+                if ($identity === '') {
+                    continue;
+                }
+
+                /*
+                 * Cocokkan NIK secara utuh.
+                 * Nama tab sheet tidak digunakan sebagai identitas.
+                 */
+                foreach ($niks as $nik) {
+                    $pattern = '/(?<![A-Za-z0-9])'
+                        . preg_quote($nik, '/')
+                        . '(?![A-Za-z0-9])/i';
+
+                    if (!preg_match($pattern, $identity)) {
+                        continue;
+                    }
+
+                    if (isset($nikToDetails[$nik])) {
+                        $duplicateSheetNiks[$nik] = true;
+                        continue;
+                    }
+
+                    $nikToDetails[$nik] = [
+                        'sheet_name' => $sheetName,
+                        'details' => $this->readEmployeeDetails($sheet),
+
+                        'total' => $this->numericValue(
+                            $sheet->getCell('E24')->getCalculatedValue()
+                        ),
+
+                        'grade' => $this->normalizeGrade(
+                            $sheet->getCell('D25')->getCalculatedValue()
+                        ),
+                    ];
+
+                    break;
+                }
+            } finally {
+                $individualSpreadsheet->disconnectWorksheets();
+                unset($individualSpreadsheet);
+            }
+        }
+
+        /*
+         * 5. Cocokkan nama Summary dengan master karyawan.
+         */
+        $rows = [];
+        $warnings = [];
+        $matchedEmployeeIds = [];
+
+        foreach ($summaryRows as $row) {
+            $nik = $row['nik'];
+            $name = $row['name'];
+            $normalizedName = $this->normalizeName($name);
+
+            $messages = [];
+            $status = 'valid';
+
+            $matchedEmployees = $employeesByName->get(
+                $normalizedName,
+                collect()
+            );
+
+            $employee = null;
+
+            if ($matchedEmployees->isEmpty()) {
+                $status = 'invalid';
+                $messages[] = 'Nama karyawan tidak ditemukan dalam master karyawan.';
+            } elseif ($matchedEmployees->count() > 1) {
+                $status = 'invalid';
+                $messages[] = 'Nama karyawan ditemukan lebih dari satu kali dalam master. Perlu pemeriksaan manual.';
+            } else {
+                $employee = $matchedEmployees->first();
+            }
+
+            /*
+             * Cegah satu karyawan terdaftar dua kali
+             * dalam satu file dengan NIK Excel berbeda.
+             */
+            if ($employee) {
+                if (isset($matchedEmployeeIds[$employee->id])) {
+                    $status = 'invalid';
+                    $messages[] = 'Karyawan yang sama muncul lebih dari satu kali dalam Summary.';
+                } else {
+                    $matchedEmployeeIds[$employee->id] = $nik;
+                }
+            }
+
+            /*
+             * Periksa assessment yang sudah ada.
+             */
+            if ($employee) {
+                $existingAssessment = KpiAssessment::query()
+                    ->where('kpi_period_id', $period->id)
+                    ->where('user_id', $employee->id)
+                    ->exists();
+
+                if ($existingAssessment) {
+                    $status = 'duplicate';
+                    $messages[] = 'Penilaian untuk karyawan dan periode ini sudah tersedia.';
+                }
+            }
+
+            /*
+             * Ambil sheet detail menggunakan NIK Excel.
+             */
+            $individual = $nikToDetails[$nik] ?? null;
+
+            $details = $individual['details'] ?? [];
+            $individualTotal = $individual['total'] ?? null;
+            $individualGrade = $individual['grade'] ?? null;
+            $employeeSheet = $individual['sheet_name'] ?? null;
+
+            if (isset($duplicateSheetNiks[$nik])) {
+                $status = 'invalid';
+                $messages[] = 'Ditemukan lebih dari satu sheet dengan NIK yang sama.';
+            }
+
+            if (!$individual) {
+                $status = 'invalid';
+                $messages[] = 'Sheet individu dengan NIK Summary tidak ditemukan.';
+            } else {
+                if ($individualTotal === null) {
+                    $status = 'invalid';
+                    $messages[] = 'Total Score pada sel E24 tidak valid.';
+                }
+
+                if (!$individualGrade) {
+                    $status = 'invalid';
+                    $messages[] = 'Grade pada sel D25 tidak valid.';
+                }
+            }
+
+            /*
+             * Nilai Summary dapat berupa formula yang tidak
+             * selalu berhasil dihitung oleh PhpSpreadsheet.
+             */
+            $summaryScore = $row['score'] ?? $individualTotal;
+            $summaryGrade = $row['grade'] ?? $individualGrade;
+
+            if (
+                $individual &&
+                $individualTotal !== null &&
+                $summaryScore !== null &&
+                abs($individualTotal - $summaryScore) > 0.01
+            ) {
+                $warnings[] = [
+                    'nik' => $nik,
+                    'name' => $name,
+                    'message' => 'Nilai Summary berbeda dengan Total Score sheet individu.',
+                ];
+            }
+
+            if (
+                $individual &&
+                $individualGrade &&
+                $summaryGrade &&
+                $individualGrade !== $summaryGrade
+            ) {
+                $warnings[] = [
+                    'nik' => $nik,
+                    'name' => $name,
+                    'message' => 'Grade Summary berbeda dengan grade sheet individu.',
+                ];
+            }
+
+            /*
+             * Data hasil preview.
+             *
+             * employee_id berasal dari master berdasarkan nama.
+             * NIK tetap menyimpan NIK dari Excel untuk audit.
+             */
+            $rows[] = [
+                'nik' => $nik,
+                'name' => $name,
+
+                'level' => $row['level'],
+                'category' => $row['category'],
+
+                'score' => $summaryScore,
+                'grade' => $summaryGrade,
+
+                'individual_total' => $individualTotal,
+                'individual_grade' => $individualGrade,
+
+                'employee_id' => $employee?->id,
+                'employee_name' => $employee?->name,
+                'employee_master_nik' => $employee?->nik,
+
+                'employee_sheet' => $employeeSheet,
+                'details' => $details,
+
+                'status' => $status,
+                'messages' => $messages,
+            ];
+        }
+
+        /*
+         * 6. Hitung hasil validasi.
+         */
+        $validRows = collect($rows)
+            ->where('status', 'valid')
+            ->count();
+
+        $invalidRows = collect($rows)
+            ->where('status', 'invalid')
+            ->count();
+
+        $duplicateRows = collect($rows)
+            ->where('status', 'duplicate')
+            ->count();
+
+        return [
+            'file_name' => basename($filePath),
+            'period_id' => $period->id,
+            'period_name' => $period->period_name,
+
+            'total_rows' => count($rows),
+            'valid_rows' => $validRows,
+            'invalid_rows' => $invalidRows,
+            'duplicate_rows' => $duplicateRows,
+            'warning_count' => count($warnings),
+
+            'can_import' => (
+                $validRows > 0 &&
+                $invalidRows === 0 &&
+                $duplicateRows === 0
+            ),
+
+            'rows' => $rows,
+            'warnings' => $warnings,
+        ];
+    }
+
+    /**
+     * Simpan data KPI ke database.
+     *
+     * Assessment dan detail disimpan dalam satu transaksi.
+     */
+    public function import(
+        string $filePath,
+        KpiPeriod $period,
+        ?int $createdBy = null
+    ): array {
+        /*
+         * Validasi ulang sebelum proses penyimpanan.
+         */
+        $preview = $this->preview($filePath, $period);
+
+        if (!$preview['can_import']) {
+            throw new RuntimeException(
+                'Import dibatalkan karena masih terdapat data tidak valid atau duplikat.'
+            );
+        }
+
+        return DB::transaction(function () use (
+            $preview,
+            $period,
+            $createdBy
+        ) {
+            $imported = 0;
+            $detailCount = 0;
+            $participantCount = 0;
+
+            foreach ($preview['rows'] as $row) {
+                if (
+                    $row['status'] !== 'valid' ||
+                    empty($row['employee_id'])
+                ) {
+                    throw new RuntimeException(
+                        "Data karyawan {$row['name']} tidak valid."
+                    );
+                }
+
+                /*
+                 * Periksa kembali assessment untuk mencegah
+                 * duplikasi ketika proses import berjalan.
+                 */
+                $assessment = KpiAssessment::query()
+                    ->where('kpi_period_id', $period->id)
+                    ->where('user_id', $row['employee_id'])
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($assessment) {
+                    throw new RuntimeException(
+                        "Assessment {$row['name']} sudah tersedia pada periode ini."
+                    );
+                }
+
+                /*
+                 * Daftarkan peserta secara otomatis.
+                 *
+                 * Tidak membuat peserta ganda.
+                 */
+                $inserted = DB::table('kpi_period_participants')
+                    ->insertOrIgnore([
+                        'kpi_period_id' => $period->id,
+                        'user_id' => $row['employee_id'],
+                        'added_by' => $createdBy,
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+
+                if ($inserted > 0) {
+                    $participantCount++;
+                }
+
+                /*
+                 * Simpan assessment.
+                 *
+                 * user_id memakai ID master karyawan.
+                 * Bukan NIK yang tertulis di Excel.
+                 */
+                $assessment = KpiAssessment::create([
+                    'kpi_period_id' => $period->id,
+                    'user_id' => $row['employee_id'],
+
+                    'base_score' => $row['score'],
+                    'total_score' => $row['individual_total'],
+                    'grade' => $row['individual_grade'],
+
+                    'status' => 'draft',
+                    'created_by' => $createdBy,
+                ]);
+
+                /*
+                 * Simpan detail KPI.
+                 */
+                foreach ($row['details'] as $index => $detail) {
+                    $indicatorName = trim(
+                        (string) ($detail['indicator_name'] ?? '')
+                    );
+
+                    $description = trim(
+                        (string) ($detail['description'] ?? '')
+                    );
+
+                    $scoringInstruction = trim(
+                        (string) ($detail['scoring_instruction'] ?? '')
+                    );
+
+                    if ($indicatorName === '') {
+                        $indicatorName = $description !== ''
+                            ? $description
+                            : 'Indikator Excel ' .
+                                ($detail['excel_row'] ?? ($index + 1));
+                    }
+
+                    $notes = implode("\n\n", array_filter(
+                        [
+                            $description,
+                            $scoringInstruction,
+                        ],
+                        fn ($value) => $value !== ''
+                    ));
+
+                    KpiAssessmentDetail::create([
+                        'kpi_assessment_id' => $assessment->id,
+                        'kpi_indicator_id' => null,
+                        'indicator_code' => null,
+
+                        'indicator_name' => $indicatorName,
+                        'category' => $detail['category'] ?? null,
+
+                        'target_value' => null,
+                        'actual_value' => $detail['actual_value'] ?? null,
+                        'unit' => null,
+                        'weight' => null,
+                        'score' => null,
+
+                        'notes' => $notes !== '' ? $notes : null,
+                        'sort_order' => $index + 1,
+                    ]);
+
+                    $detailCount++;
+                }
+
+                $imported++;
+            }
+
+            return [
+                'imported_rows' => $imported,
+                'detail_rows' => $detailCount,
+                'participant_rows' => $participantCount,
+                'period_id' => $period->id,
+            ];
+        });
+    }
+
+    /**
+     * Membaca data Summary KPI bulanan.
+     *
+     * C = NIK Excel
+     * D = Nama karyawan
+     * E = Level
+     * F = Kategori
+     * G = Point AVG
+     * H = Grade
+     *
+     * Header: baris 7
+     * Data: mulai baris 8
+     */
+    private function readSummaryRows(Worksheet $sheet): array
+    {
+        $rows = [];
+
+        for ($row = 8; $row <= $sheet->getHighestRow(); $row++) {
+            $nik = $this->normalizeNik(
+                $sheet->getCell("C{$row}")->getFormattedValue()
+            );
+
+            $name = trim(
+                (string) $sheet->getCell("D{$row}")->getFormattedValue()
+            );
+
+            if ($nik === '' || $name === '') {
+                continue;
+            }
+
+            $rows[] = [
+                'nik' => $nik,
+                'name' => $name,
+
+                'level' => $sheet->getCell("E{$row}")->getCalculatedValue(),
+
+                'category' => trim(
+                    (string) $sheet->getCell("F{$row}")->getFormattedValue()
+                ),
+
+                'score' => $this->numericValue(
+                    $sheet->getCell("G{$row}")->getCalculatedValue()
+                ),
+
+                'grade' => $this->normalizeGrade(
+                    $sheet->getCell("H{$row}")->getCalculatedValue()
+                ),
+
+                'excel_row' => $row,
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * Membaca rincian indikator karyawan.
+     *
+     * A = Kategori
+     * B = Nama indikator
+     * C = Metode dan poin penilaian
+     * D = Ketentuan pencapaian
+     * E = Pencapaian / perubahan poin
+     */
+    private function readEmployeeDetails(Worksheet $sheet): array
+    {
+        $details = [];
+        $currentCategory = null;
+
+        for ($row = 4; $row <= 18; $row++) {
+            $category = trim(
+                (string) $sheet->getCell("A{$row}")->getFormattedValue()
+            );
+
+            if ($category !== '') {
+                $currentCategory = $category;
+            }
+
+            $indicatorName = trim(
+                (string) $sheet->getCell("B{$row}")->getFormattedValue()
+            );
+
+            $description = trim(
+                (string) $sheet->getCell("C{$row}")->getFormattedValue()
+            );
+
+            $scoringInstruction = trim(
+                (string) $sheet->getCell("D{$row}")->getFormattedValue()
+            );
+
+            $actualValue = $this->numericValue(
+                $sheet->getCell("E{$row}")->getCalculatedValue()
+            );
+
+            if ($indicatorName === '' && $description === '') {
+                continue;
+            }
+
+            $details[] = [
+                'excel_row' => $row,
+                'category' => $currentCategory,
+                'indicator_name' => $indicatorName,
+                'description' => $description,
+                'scoring_instruction' => $scoringInstruction,
+                'actual_value' => $actualValue,
+            ];
+        }
+
+        return $details;
+    }
+
+    /**
+     * Normalisasi NIK Excel.
+     * NIK tetap dipertahankan sebagai string.
+     */
+    private function normalizeNik(mixed $value): string
+    {
+        return preg_replace(
+            '/\s+/',
+            '',
+            trim((string) $value)
+        );
+    }
+
+    /**
+     * Normalisasi nama untuk pencocokan master.
+     *
+     * Hanya menyamakan:
+     * - Huruf besar/kecil.
+     * - Spasi berlebih.
+     * - Perbedaan tanda baca.
+     *
+     * Tidak melakukan fuzzy matching.
+     */
+    private function normalizeName(mixed $value): string
+    {
+        $name = trim((string) $value);
+
+        $name = mb_strtolower($name, 'UTF-8');
+
+        $name = preg_replace(
+            '/[^\p{L}\p{N}]+/u',
+            ' ',
+            $name
+        );
+
+        return trim(
+            preg_replace('/\s+/u', ' ', $name)
+        );
+    }
+
+    /**
+     * Konversi nilai Excel ke angka.
+     */
+    private function numericValue(mixed $value): ?float
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        if (is_numeric($value)) {
+            return (float) $value;
+        }
+
+        return null;
+    }
+
+    /**
+     * Normalisasi grade KPI.
+     */
+    private function normalizeGrade(mixed $value): ?string
+    {
+        $grade = strtoupper(trim((string) $value));
+
+        return in_array($grade, ['A', 'B', 'C', 'K'], true)
+            ? $grade
+            : null;
+    }
+}
