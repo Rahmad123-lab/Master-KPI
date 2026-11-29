@@ -1,30 +1,52 @@
-
 @extends('layouts.app')
 
 @section('content')
-<div class="max-w-5xl mx-auto space-y-6">
+<div class="mx-auto max-w-7xl space-y-6">
 
-    <div>
+    {{-- HEADER --}}
+    <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div>
+            <div class="mb-3 flex items-center gap-2 text-xs font-medium text-slate-400">
+                <a href="{{ route('kpi-point-requests.index') }}"
+                   class="transition hover:text-blue-600">
+                    Pengajuan Point KPI
+                </a>
+                <span>/</span>
+                <span class="text-blue-600">Buat Pengajuan</span>
+            </div>
+
+            <p class="mb-1 text-xs font-bold uppercase tracking-[0.18em] text-blue-600">
+                KPI POINT REQUEST
+            </p>
+
+            <h1 class="text-2xl font-bold tracking-tight text-slate-800">
+                Pengajuan Penambahan Point KPI
+            </h1>
+
+            <p class="mt-1 text-sm text-slate-500">
+                Ajukan penambahan point KPI karyawan berdasarkan kontribusi atau pencapaian khusus.
+            </p>
+        </div>
+
         <a href="{{ route('kpi-point-requests.index') }}"
-           class="text-sm text-blue-600 hover:text-blue-800">
-            ← Kembali ke Daftar Pengajuan
+           class="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-600 shadow-sm transition hover:bg-slate-50">
+            Kembali
         </a>
-
-        <h1 class="text-2xl font-bold text-slate-800 mt-3">
-            Form Pengajuan Penambahan Point KPI
-        </h1>
-
-        <p class="text-sm text-slate-500 mt-1">
-            Lengkapi informasi kegiatan dan pencapaian yang diajukan.
-        </p>
     </div>
 
+    {{-- NOTIFICATION --}}
+    @if(session('error'))
+        <div class="rounded-xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-700">
+            {{ session('error') }}
+        </div>
+    @endif
+
     @if($errors->any())
-        <div class="rounded-lg border border-red-200 bg-red-50 p-4">
-            <p class="font-semibold text-red-700 text-sm">
-                Terdapat kesalahan pada formulir:
+        <div class="rounded-xl border border-red-200 bg-red-50 p-5">
+            <p class="text-sm font-bold text-red-800">
+                Periksa kembali data pengajuan:
             </p>
-            <ul class="list-disc pl-5 mt-2 text-sm text-red-600">
+            <ul class="mt-2 list-inside list-disc space-y-1 text-sm text-red-700">
                 @foreach($errors->all() as $error)
                     <li>{{ $error }}</li>
                 @endforeach
@@ -36,228 +58,391 @@
           method="POST"
           enctype="multipart/form-data"
           class="space-y-6">
-
         @csrf
 
-        <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-5">
-
-            <div class="border-b border-slate-100 pb-4">
-                <h2 class="font-semibold text-slate-800">
-                    1. Informasi Pengajuan
+        {{-- EMPLOYEE --}}
+        <section class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+            <div class="border-b border-slate-100 px-6 py-5">
+                <h2 class="text-sm font-bold text-slate-800">
+                    01. Karyawan Penerima
                 </h2>
-                <p class="text-xs text-slate-500 mt-1">
-                    Tentukan periode dan kategori kegiatan.
+                <p class="mt-1 text-xs text-slate-500">
+                    Tentukan karyawan yang menerima tambahan point KPI.
                 </p>
             </div>
 
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div class="grid grid-cols-1 gap-5 p-6 md:grid-cols-2">
                 <div class="md:col-span-2">
-                    <label class="block text-sm font-medium text-slate-700 mb-2">
-                        Karyawan Penerima Point
-                        <span class="text-red-500">*</span>
+                    <label for="employee_id"
+                           class="mb-2 block text-sm font-semibold text-slate-700">
+                        Karyawan <span class="text-red-500">*</span>
                     </label>
 
-                    <select name="employee_id"
+                    <select id="employee_id"
+                            name="employee_id"
                             required
-                            class="w-full rounded-lg border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500">
-
-                        <option value="">Pilih Karyawan</option>
+                            class="w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100">
+                        <option value="">Pilih karyawan penerima</option>
 
                         @foreach($employees as $employee)
                             <option value="{{ $employee->id }}"
                                 @selected(old('employee_id') == $employee->id)>
                                 {{ $employee->name }}
                                 — {{ $employee->nik }}
-                                ({{ $employee->position }})
+                                — {{ $employee->position ?: 'Karyawan' }}
                             </option>
                         @endforeach
-
                     </select>
 
-                    <p class="text-xs text-slate-500 mt-2">
-                        Pilih karyawan yang menerima penambahan point KPI.
+                    @error('employee_id')
+                        <p class="mt-1 text-xs text-red-600">{{ $message }}</p>
+                    @enderror
+
+                    <p class="mt-2 text-xs text-slate-400">
+                        Daftar hanya menampilkan karyawan aktif Departemen Kendali & Pengukuran.
                     </p>
                 </div>
 
                 <div>
-                    <label class="block text-sm font-medium text-slate-700 mb-2">
+                    <label for="kpi_period_id"
+                           class="mb-2 block text-sm font-semibold text-slate-700">
                         Periode KPI <span class="text-red-500">*</span>
                     </label>
 
-                    <select name="kpi_period_id" required
-                            class="w-full rounded-lg border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500">
-                        <option value="">Pilih Periode</option>
+                    <select id="kpi_period_id"
+                            name="kpi_period_id"
+                            required
+                            class="w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100">
+                        <option value="">Pilih periode KPI</option>
+
                         @foreach($periods as $period)
                             <option value="{{ $period->id }}"
                                 @selected(old('kpi_period_id') == $period->id)>
-                                {{ $period->period_name }}
+                                {{ $period->month_name ?? $period->month }}
+                                {{ $period->year }}
+                                — {{ ucfirst($period->status) }}
                             </option>
                         @endforeach
                     </select>
+
+                    @error('kpi_period_id')
+                        <p class="mt-1 text-xs text-red-600">{{ $message }}</p>
+                    @enderror
                 </div>
 
                 <div>
-                    <label class="block text-sm font-medium text-slate-700 mb-2">
-                        Kategori Penambahan Point <span class="text-red-500">*</span>
+                    <label for="event_date"
+                           class="mb-2 block text-sm font-semibold text-slate-700">
+                        Tanggal Kejadian <span class="text-red-500">*</span>
                     </label>
 
-                    <select name="kpi_point_rule_id" id="pointRule"
+                    <input type="date"
+                           id="event_date"
+                           name="event_date"
+                           value="{{ old('event_date', now()->format('Y-m-d')) }}"
+                           max="{{ now()->format('Y-m-d') }}"
+                           required
+                           class="w-full rounded-lg border border-slate-300 px-4 py-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100">
+
+                    @error('event_date')
+                        <p class="mt-1 text-xs text-red-600">{{ $message }}</p>
+                    @enderror
+                </div>
+            </div>
+        </section>
+
+        {{-- POINT CATEGORY --}}
+        <section class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+            <div class="border-b border-slate-100 px-6 py-5">
+                <h2 class="text-sm font-bold text-slate-800">
+                    02. Kategori dan Usulan Point
+                </h2>
+                <p class="mt-1 text-xs text-slate-500">
+                    Pilih kategori yang paling sesuai dengan kontribusi karyawan.
+                </p>
+            </div>
+
+            <div class="space-y-5 p-6">
+                <div>
+                    <label for="kpi_point_rule_id"
+                           class="mb-2 block text-sm font-semibold text-slate-700">
+                        Kategori Point KPI <span class="text-red-500">*</span>
+                    </label>
+
+                    <select id="kpi_point_rule_id"
+                            name="kpi_point_rule_id"
                             required
-                            class="w-full rounded-lg border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500">
-                        <option value="">Pilih Kategori</option>
+                            class="w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100">
+                        <option value="">Pilih kategori pengajuan</option>
 
                         @foreach($rules as $rule)
                             <option value="{{ $rule->id }}"
                                     data-points="{{ $rule->suggested_points }}"
+                                    data-guideline="{{ $rule->point_guideline }}"
                                     @selected(old('kpi_point_rule_id') == $rule->id)>
-                                {{ $rule->rule_name }}
+                                {{ $rule->rule_code }} — {{ $rule->rule_name }}
+                                (Saran {{ number_format((float) $rule->suggested_points, 2) }} point)
                             </option>
                         @endforeach
                     </select>
 
-                    <p id="ruleGuideline"
-                       class="text-xs text-slate-500 mt-2">
-                        Pilih kategori untuk melihat pedoman penambahan point.
-                    </p>
+                    @error('kpi_point_rule_id')
+                        <p class="mt-1 text-xs text-red-600">{{ $message }}</p>
+                    @enderror
                 </div>
 
-                <div>
-                    <label class="block text-sm font-medium text-slate-700 mb-2">
-                        Tanggal Kegiatan <span class="text-red-500">*</span>
+                <div id="guidelineBox"
+                     class="hidden rounded-lg border border-blue-100 bg-blue-50 p-4">
+                    <p class="text-xs font-bold uppercase tracking-wide text-blue-700">
+                        Pedoman Kategori
+                    </p>
+                    <p id="guidelineText"
+                       class="mt-2 whitespace-pre-line text-sm leading-relaxed text-blue-900"></p>
+                </div>
+
+                <div class="max-w-sm">
+                    <label for="proposed_points"
+                           class="mb-2 block text-sm font-semibold text-slate-700">
+                        Jumlah Point yang Diusulkan <span class="text-red-500">*</span>
                     </label>
 
-                    <input type="date"
-                           name="event_date"
-                           value="{{ old('event_date') }}"
-                           max="{{ date('Y-m-d') }}"
-                           required
-                           class="w-full rounded-lg border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500">
-                </div>
+                    <div class="relative">
+                        <input type="number"
+                               id="proposed_points"
+                               name="proposed_points"
+                               value="{{ old('proposed_points') }}"
+                               min="0.01"
+                               max="100"
+                               step="0.01"
+                               required
+                               placeholder="Contoh: 2"
+                               class="w-full rounded-lg border border-slate-300 px-4 py-3 pr-20 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100">
 
-                <div>
-                    <label class="block text-sm font-medium text-slate-700 mb-2">
-                        Usulan Point <span class="text-red-500">*</span>
-                    </label>
+                        <span class="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400">
+                            POINT
+                        </span>
+                    </div>
 
-                    <input type="number"
-                           name="proposed_points"
-                           id="proposedPoints"
-                           value="{{ old('proposed_points') }}"
-                           min="0.01"
-                           max="100"
-                           step="0.01"
-                           required
-                           placeholder="Contoh: 2"
-                           class="w-full rounded-lg border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500">
+                    @error('proposed_points')
+                        <p class="mt-1 text-xs text-red-600">{{ $message }}</p>
+                    @enderror
 
-                    <p class="text-xs text-slate-500 mt-2">
-                        Nilai ini merupakan usulan dan belum menjadi point yang disetujui.
+                    <p class="mt-2 text-xs text-slate-400">
+                        Nilai ini merupakan usulan Section Head. Nilai akhir ditentukan oleh Deputy Department Head.
                     </p>
                 </div>
-
             </div>
-        </div>
+        </section>
 
-        <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-5">
-
-            <div class="border-b border-slate-100 pb-4">
-                <h2 class="font-semibold text-slate-800">
-                    2. Detail Kegiatan
+        {{-- DESCRIPTION --}}
+        <section class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+            <div class="border-b border-slate-100 px-6 py-5">
+                <h2 class="text-sm font-bold text-slate-800">
+                    03. Detail Kontribusi
                 </h2>
-                <p class="text-xs text-slate-500 mt-1">
-                    Jelaskan pencapaian atau kontribusi yang dilakukan.
+                <p class="mt-1 text-xs text-slate-500">
+                    Jelaskan kontribusi atau pencapaian yang menjadi dasar pengajuan.
                 </p>
             </div>
 
-            <div>
-                <label class="block text-sm font-medium text-slate-700 mb-2">
-                    Judul Kegiatan <span class="text-red-500">*</span>
-                </label>
+            <div class="space-y-5 p-6">
+                <div>
+                    <label for="title"
+                           class="mb-2 block text-sm font-semibold text-slate-700">
+                        Judul Pengajuan <span class="text-red-500">*</span>
+                    </label>
 
-                <input type="text"
-                       name="title"
-                       value="{{ old('title') }}"
-                       maxlength="255"
-                       required
-                       placeholder="Contoh: Perbaikan transmitter pressure unit boiler"
-                       class="w-full rounded-lg border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500">
+                    <input type="text"
+                           id="title"
+                           name="title"
+                           value="{{ old('title') }}"
+                           maxlength="255"
+                           required
+                           placeholder="Contoh: Perbaikan sistem instrumentasi pada area boiler"
+                           class="w-full rounded-lg border border-slate-300 px-4 py-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100">
+
+                    @error('title')
+                        <p class="mt-1 text-xs text-red-600">{{ $message }}</p>
+                    @enderror
+                </div>
+
+                <div>
+                    <label for="description"
+                           class="mb-2 block text-sm font-semibold text-slate-700">
+                        Deskripsi dan Alasan Pengajuan <span class="text-red-500">*</span>
+                    </label>
+
+                    <textarea id="description"
+                              name="description"
+                              rows="6"
+                              required
+                              placeholder="Jelaskan kondisi awal, tindakan yang dilakukan karyawan, hasil yang dicapai, serta dampaknya terhadap operasional..."
+                              class="w-full rounded-lg border border-slate-300 px-4 py-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100">{{ old('description') }}</textarea>
+
+                    @error('description')
+                        <p class="mt-1 text-xs text-red-600">{{ $message }}</p>
+                    @enderror
+                </div>
             </div>
+        </section>
 
-            <div>
-                <label class="block text-sm font-medium text-slate-700 mb-2">
-                    Deskripsi Kegiatan <span class="text-red-500">*</span>
-                </label>
-
-                <textarea name="description"
-                          rows="5"
-                          required
-                          placeholder="Jelaskan latar belakang, tindakan yang dilakukan, hasil, manfaat, dan kontribusi kegiatan..."
-                          class="w-full rounded-lg border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500">{{ old('description') }}</textarea>
-            </div>
-
-        </div>
-
-        <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
-
-            <div>
-                <h2 class="font-semibold text-slate-800">
-                    3. Bukti Pendukung
+        {{-- EVIDENCE --}}
+        <section class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+            <div class="border-b border-slate-100 px-6 py-5">
+                <h2 class="text-sm font-bold text-slate-800">
+                    04. Bukti Pendukung
                 </h2>
-                <p class="text-xs text-slate-500 mt-1">
-                    Bukti dapat berupa foto, dokumen, laporan pekerjaan, atau surat penugasan.
+                <p class="mt-1 text-xs text-slate-500">
+                    Lampirkan dokumentasi atau dokumen pendukung pengajuan.
                 </p>
             </div>
 
-            <div class="rounded-lg border-2 border-dashed border-slate-300 p-6 text-center">
+            <div class="p-6">
+                <label for="evidences"
+                       class="mb-2 block text-sm font-semibold text-slate-700">
+                    Upload Bukti
+                </label>
+
                 <input type="file"
-                       name="evidences[]"
                        id="evidences"
+                       name="evidences[]"
                        multiple
                        accept=".jpg,.jpeg,.png,.pdf,.doc,.docx,.xlsx"
-                       class="block w-full text-sm text-slate-600
-                              file:mr-4 file:py-2 file:px-4
-                              file:rounded-lg file:border-0
-                              file:text-sm file:font-semibold
-                              file:bg-blue-50 file:text-blue-700
-                              hover:file:bg-blue-100">
+                       class="block w-full rounded-lg border border-slate-300 bg-white text-sm text-slate-600 file:mr-4 file:rounded-l-lg file:border-0 file:bg-slate-100 file:px-4 file:py-3 file:text-sm file:font-semibold file:text-slate-700 hover:file:bg-slate-200">
 
-                <p class="text-xs text-slate-500 mt-3">
-                    Format: JPG, PNG, PDF, DOC, DOCX, XLSX.
-                    Maksimal 5 MB per file.
-                </p>
+                @error('evidences')
+                    <p class="mt-1 text-xs text-red-600">{{ $message }}</p>
+                @enderror
+
+                @error('evidences.*')
+                    <p class="mt-1 text-xs text-red-600">{{ $message }}</p>
+                @enderror
+
+                <div class="mt-3 rounded-lg bg-slate-50 p-4">
+                    <p class="text-xs font-semibold text-slate-600">
+                        Ketentuan lampiran:
+                    </p>
+                    <ul class="mt-2 list-inside list-disc space-y-1 text-xs text-slate-500">
+                        <li>Format: JPG, JPEG, PNG, PDF, DOC, DOCX, XLSX.</li>
+                        <li>Maksimal 10 file dalam satu pengajuan.</li>
+                        <li>Ukuran maksimal setiap file 5 MB.</li>
+                        <li>Unggah bukti yang relevan dengan kontribusi karyawan.</li>
+                    </ul>
+                </div>
+
+                <div id="selectedFiles"
+                     class="mt-3 hidden rounded-lg border border-slate-200 p-3">
+                    <p class="mb-2 text-xs font-bold text-slate-700">
+                        File yang dipilih
+                    </p>
+                    <ul id="selectedFilesList"
+                        class="space-y-1 text-xs text-slate-600"></ul>
+                </div>
             </div>
+        </section>
 
+        {{-- INFORMATION --}}
+        <div class="rounded-xl border border-amber-200 bg-amber-50 p-5">
+            <div class="flex gap-3">
+                <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-100 font-bold text-amber-700">
+                    !
+                </div>
+
+                <div>
+                    <h3 class="text-sm font-bold text-amber-900">
+                        Informasi Proses Persetujuan
+                    </h3>
+
+                    <p class="mt-1 text-xs leading-relaxed text-amber-800">
+                        Pengajuan yang disimpan akan berstatus Draft. Setelah dikirim,
+                        pengajuan diteruskan kepada Deputy Department Head untuk ditinjau.
+                        Point baru dianggap disetujui setelah mendapatkan persetujuan
+                        Deputy Department Head.
+                    </p>
+                </div>
+            </div>
         </div>
 
-        <div class="flex flex-col sm:flex-row justify-end gap-3">
+        {{-- ACTION --}}
+        <div class="flex flex-col-reverse justify-end gap-3 sm:flex-row">
             <a href="{{ route('kpi-point-requests.index') }}"
-               class="px-5 py-2.5 rounded-lg border border-slate-300 text-slate-700 text-sm font-semibold text-center hover:bg-slate-50">
+               class="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-white px-5 py-3 text-sm font-semibold text-slate-600 transition hover:bg-slate-50">
                 Batal
             </a>
 
             <button type="submit"
-                    class="px-5 py-2.5 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700">
-                Simpan Pengajuan
+                    class="inline-flex items-center justify-center rounded-lg bg-blue-600 px-6 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-blue-700">
+                Simpan sebagai Draft
             </button>
         </div>
-
     </form>
 </div>
 
 <script>
-    const pointRule = document.getElementById('pointRule');
-    const proposedPoints = document.getElementById('proposedPoints');
-    const ruleGuideline = document.getElementById('ruleGuideline');
+document.addEventListener('DOMContentLoaded', function () {
+    const ruleSelect = document.getElementById('kpi_point_rule_id');
+    const pointsInput = document.getElementById('proposed_points');
+    const guidelineBox = document.getElementById('guidelineBox');
+    const guidelineText = document.getElementById('guidelineText');
 
-    pointRule.addEventListener('change', function () {
-        const selected = this.options[this.selectedIndex];
-        const points = selected.dataset.points;
+    const evidenceInput = document.getElementById('evidences');
+    const selectedFiles = document.getElementById('selectedFiles');
+    const selectedFilesList = document.getElementById('selectedFilesList');
 
-        if (points !== undefined && points !== '') {
-            proposedPoints.value = points;
-        } else {
-            proposedPoints.value = '';
+    function updateRuleInformation() {
+        const selectedOption = ruleSelect.options[ruleSelect.selectedIndex];
+
+        if (!selectedOption || !selectedOption.value) {
+            guidelineBox.classList.add('hidden');
+            guidelineText.textContent = '';
+            return;
         }
+
+        const suggestedPoints = selectedOption.dataset.points;
+        const guideline = selectedOption.dataset.guideline;
+
+        if (suggestedPoints && !pointsInput.value) {
+            pointsInput.value = suggestedPoints;
+        }
+
+        if (guideline && guideline.trim() !== '') {
+            guidelineText.textContent = guideline;
+            guidelineBox.classList.remove('hidden');
+        } else {
+            guidelineText.textContent = 'Tidak ada pedoman tambahan untuk kategori ini.';
+            guidelineBox.classList.remove('hidden');
+        }
+    }
+
+    ruleSelect.addEventListener('change', function () {
+        const selectedOption = ruleSelect.options[ruleSelect.selectedIndex];
+
+        pointsInput.value = selectedOption.dataset.points || '';
+        updateRuleInformation();
     });
+
+    evidenceInput.addEventListener('change', function () {
+        selectedFilesList.innerHTML = '';
+
+        const files = Array.from(evidenceInput.files);
+
+        if (files.length === 0) {
+            selectedFiles.classList.add('hidden');
+            return;
+        }
+
+        selectedFiles.classList.remove('hidden');
+
+        files.forEach(function (file) {
+            const item = document.createElement('li');
+            const size = (file.size / 1024 / 1024).toFixed(2);
+
+            item.textContent = file.name + ' (' + size + ' MB)';
+            selectedFilesList.appendChild(item);
+        });
+    });
+
+    updateRuleInformation();
+});
 </script>
 @endsection

@@ -3,40 +3,28 @@
 namespace App\Http\Controllers;
 
 use App\Exports\MonitoringKpiExport;
+use App\Models\KpiAssessment;
 use App\Models\KpiPeriod;
-use App\Models\KpiPointRequest;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Auth;
 use Maatwebsite\Excel\Facades\Excel;
-use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class MonitoringKpiController extends Controller
 {
-    /**
-     * Memastikan pengguna adalah Deputy Department Head aktif.
-     */
     private function authorizeDeputy(): void
     {
-        $user = Auth::user();
-
         abort_unless(
-            $user && $user->isKpiDeputyApprover(),
+            Auth::user()?->isKpiDeputyApprover(),
             403,
-            'Anda tidak memiliki akses ke Monitoring KPI Departemen.'
+            'Anda tidak memiliki akses ke Monitoring KPI.'
         );
     }
 
-    /**
-     * Validasi filter periode.
-     */
     private function validatedPeriodId(Request $request): ?int
     {
         $validated = $request->validate([
-            'period_id' => [
-                'nullable',
-                'integer',
-                'exists:kpi_periods,id',
-            ],
+            'period_id' => ['nullable', 'integer', 'exists:kpi_periods,id'],
         ]);
 
         return isset($validated['period_id'])
@@ -44,245 +32,193 @@ class MonitoringKpiController extends Controller
             : null;
     }
 
-    /**
-     * Query dasar pengajuan point yang sudah disetujui.
-     */
-    private function approvedRequestsQuery(?int $periodId = null)
+    private function publishedAssessmentsQuery(?int $periodId = null)
     {
-        $query = KpiPointRequest::query()
-            ->where('status', 'approved')
-            ->whereNotNull('approved_points');
+        $query = KpiAssessment::query()
+            ->published()
+            ->visibleToDeputy()
+            ->with([
+                'period',
+                'employee',
+                'assessor',
+                'publisher',
+            ]);
 
-        if ($periodId !== null) {
+        if ($periodId) {
             $query->where('kpi_period_id', $periodId);
         }
 
         return $query;
     }
 
-    /**
-     * Monitoring penambahan point KPI departemen.
-     */
     public function index(Request $request)
     {
         $this->authorizeDeputy();
 
-        $selectedPeriod = $this->validatedPeriodId($request);
-
-        /*
-        |--------------------------------------------------------------------------
-        | Daftar periode
-        |--------------------------------------------------------------------------
-        */
+        $periodId = $this->validatedPeriodId($request);
 
         $periods = KpiPeriod::query()
             ->orderByDesc('year')
             ->orderByDesc('month')
             ->get();
 
-        /*
-        |--------------------------------------------------------------------------
-        | Query dasar
-        |--------------------------------------------------------------------------
-        */
-
-        $baseQuery = $this->approvedRequestsQuery($selectedPeriod);
-
-        /*
-        |--------------------------------------------------------------------------
-        | Statistik utama
-        |--------------------------------------------------------------------------
-        */
-
-        $totalRequests = (clone $baseQuery)->count();
-
-        $totalApprovedPoints = (clone $baseQuery)
-            ->sum('approved_points');
-
-        $totalEmployees = (clone $baseQuery)
-            ->distinct()
-            ->count('employee_id');
-
-        $totalSectionHeads = (clone $baseQuery)
-            ->distinct()
-            ->count('submitted_by');
-
-        /*
-        |--------------------------------------------------------------------------
-        | Grafik tren penambahan point per bulan
-        |--------------------------------------------------------------------------
-        */
-
-        $monthlyTrend = (clone $baseQuery)
-            ->whereNotNull('event_date')
-            ->selectRaw("
-                YEAR(event_date) AS trend_year,
-                MONTH(event_date) AS trend_month,
-                DATE_FORMAT(MIN(event_date), '%b %Y') AS month_label
-            ")
-            ->selectRaw('COUNT(id) AS total_requests')
-            ->selectRaw('SUM(approved_points) AS total_points')
-            ->groupByRaw('YEAR(event_date), MONTH(event_date)')
-            ->orderByRaw('YEAR(event_date) ASC, MONTH(event_date) ASC')
+        $assessments = $this->publishedAssessmentsQuery($periodId)
+            ->orderByDesc('published_at')
             ->get();
 
-        /*
-        |--------------------------------------------------------------------------
-        | Rekap berdasarkan kategori kegiatan
-        |--------------------------------------------------------------------------
-        */
+        // Statistik utama
+        $totalAssessments = $assessments->count();
 
-        $categorySummary = (clone $baseQuery)
-            ->join(
-                'kpi_point_rules',
-                'kpi_point_requests.kpi_point_rule_id',
-                '=',
-                'kpi_point_rules.id'
-            )
-            ->select([
-                'kpi_point_rules.id',
-                'kpi_point_rules.rule_name',
-            ])
-            ->selectRaw(
-                'COUNT(kpi_point_requests.id) AS total_requests'
-            )
-            ->selectRaw(
-                'SUM(kpi_point_requests.approved_points) AS total_points'
-            )
-            ->groupBy(
-                'kpi_point_rules.id',
-                'kpi_point_rules.rule_name'
-            )
-            ->orderByDesc('total_points')
-            ->get();
+        $totalEmployees = $assessments
+            ->pluck('user_id')
+            ->unique()
+            ->count();
 
-        /*
-        |--------------------------------------------------------------------------
-        | Rekap berdasarkan Section Head pengaju
-        |--------------------------------------------------------------------------
-        */
+        $averageScore = $assessments->avg('total_score') ?? 0;
 
-        $sectionHeadSummary = (clone $baseQuery)
-            ->join(
-                'users',
-                'kpi_point_requests.submitted_by',
-                '=',
-                'users.id'
-            )
-            ->select([
-                'users.id',
-                'users.name',
-                'users.position',
-            ])
-            ->selectRaw(
-                'COUNT(kpi_point_requests.id) AS total_requests'
-            )
-            ->selectRaw(
-                'SUM(kpi_point_requests.approved_points) AS total_points'
-            )
-            ->groupBy(
-                'users.id',
-                'users.name',
-                'users.position'
-            )
-            ->orderByDesc('total_points')
-            ->get();
+        $highestScore = $assessments->max('total_score') ?? 0;
 
-        /*
-        |--------------------------------------------------------------------------
-        | Rekap berdasarkan karyawan penerima
-        |--------------------------------------------------------------------------
-        */
+        // Tren penilaian berdasarkan periode KPI
+        $monthlyTrend = $assessments
+            ->groupBy('kpi_period_id')
+            ->map(function ($items) {
+                $period = $items->first()->period;
 
-        $employeeSummary = (clone $baseQuery)
-            ->join(
-                'users',
-                'kpi_point_requests.employee_id',
-                '=',
-                'users.id'
-            )
-            ->select([
-                'users.id',
-                'users.nik',
-                'users.name',
-                'users.position',
-                'users.department',
-                'users.division',
-            ])
-            ->selectRaw(
-                'COUNT(kpi_point_requests.id) AS total_requests'
-            )
-            ->selectRaw(
-                'SUM(kpi_point_requests.approved_points) AS total_points'
-            )
-            ->groupBy(
-                'users.id',
-                'users.nik',
-                'users.name',
-                'users.position',
-                'users.department',
-                'users.division'
-            )
-            ->orderByDesc('total_points')
-            ->orderBy('users.name')
-            ->get();
+                return (object) [
+                    'period_id' => $period?->id,
+                    'month_label' => $period?->period_name ?? '-',
+                    'total_assessments' => $items->count(),
+                    'average_score' => round(
+                        (float) $items->avg('total_score'),
+                        2
+                    ),
+                ];
+            })
+            ->sortBy(function ($item) {
+                return sprintf(
+                    '%04d-%02d',
+                    $item->period_id
+                        ? KpiPeriod::find($item->period_id)?->year ?? 0
+                        : 0,
+                    $item->period_id
+                        ? KpiPeriod::find($item->period_id)?->month ?? 0
+                        : 0
+                );
+            })
+            ->values();
 
-        /*
-        |--------------------------------------------------------------------------
-        | Riwayat pengajuan yang disetujui
-        |--------------------------------------------------------------------------
-        */
+        // Distribusi predikat
+        $gradeSummary = $assessments
+            ->groupBy(fn ($item) => $item->grade ?: 'Belum ada predikat')
+            ->map(function ($items, $grade) {
+                return (object) [
+                    'grade' => $grade,
+                    'total_assessments' => $items->count(),
+                    'average_score' => round(
+                        (float) $items->avg('total_score'),
+                        2
+                    ),
+                ];
+            })
+            ->sortBy('grade')
+            ->values();
 
-        $latestRequests = (clone $baseQuery)
-            ->with([
-                'employee:id,name,nik,position',
-                'submitter:id,name,nik,position',
-                'period:id,period_name',
-                'rule:id,rule_name',
-                'reviewer:id,name,nik,position',
-            ])
-            ->latest('reviewed_at')
-            ->latest('id')
-            ->paginate(15)
-            ->withQueryString();
+        // Rekap berdasarkan Section Head / assessor
+        $sectionHeadSummary = $assessments
+            ->groupBy('assessor_id')
+            ->map(function ($items) {
+                $assessor = $items->first()->assessor;
 
-        /*
-        |--------------------------------------------------------------------------
-        | Tampilkan halaman
-        |--------------------------------------------------------------------------
-        */
+                return (object) [
+                    'name' => $assessor?->name ?? 'Assessor tidak ditemukan',
+                    'total_assessments' => $items->count(),
+                    'total_employees' => $items
+                        ->pluck('user_id')
+                        ->unique()
+                        ->count(),
+                    'average_score' => round(
+                        (float) $items->avg('total_score'),
+                        2
+                    ),
+                ];
+            })
+            ->sortByDesc('total_assessments')
+            ->values();
+
+        // Ranking hasil penilaian karyawan
+        $employeeSummary = $assessments
+            ->groupBy('user_id')
+            ->map(function ($items) {
+                $employee = $items->first()->employee;
+
+                return (object) [
+                    'user_id' => $employee?->id,
+                    'name' => $employee?->name ?? 'Karyawan tidak ditemukan',
+                    'nik' => $employee?->nik ?? '-',
+                    'position' => $employee?->position ?? '-',
+                    'department' => $employee?->department ?? '-',
+                    'total_assessments' => $items->count(),
+                    'average_score' => round(
+                        (float) $items->avg('total_score'),
+                        2
+                    ),
+                    'latest_grade' => $items
+                        ->sortByDesc('published_at')
+                        ->first()
+                        ?->grade,
+                ];
+            })
+            ->sortByDesc('average_score')
+            ->values();
+
+        // Riwayat publikasi, 15 data per halaman
+        $latestCollection = $assessments
+            ->sortByDesc('published_at')
+            ->values();
+
+        $perPage = 15;
+        $currentPage = LengthAwarePaginator::resolveCurrentPage();
+
+        $latestAssessments = new LengthAwarePaginator(
+            $latestCollection->forPage($currentPage, $perPage)->values(),
+            $latestCollection->count(),
+            $perPage,
+            $currentPage,
+            [
+                'path' => $request->url(),
+                'query' => $request->query(),
+            ]
+        );
+
+        $selectedPeriod = $periodId;
 
         return view('monitoring-kpi.index', compact(
             'periods',
             'selectedPeriod',
-            'totalRequests',
-            'totalApprovedPoints',
+            'totalAssessments',
             'totalEmployees',
-            'totalSectionHeads',
+            'averageScore',
+            'highestScore',
             'monthlyTrend',
-            'categorySummary',
+            'gradeSummary',
             'sectionHeadSummary',
             'employeeSummary',
-            'latestRequests'
+            'latestAssessments'
         ));
     }
 
-    /**
-     * Ekspor laporan monitoring KPI.
-     */
-    public function export(Request $request): BinaryFileResponse
+    public function export(Request $request)
     {
         $this->authorizeDeputy();
 
         $periodId = $this->validatedPeriodId($request);
 
-        $fileName = 'Laporan_Monitoring_KPI_Departemen_'
-            . now()->format('Ymd_His')
-            . '.xlsx';
+        $filename = 'Laporan_Monitoring_KPI_' .
+            now()->format('Ymd_His') . '.xlsx';
 
         return Excel::download(
             new MonitoringKpiExport($periodId),
-            $fileName
+            $filename
         );
     }
 }

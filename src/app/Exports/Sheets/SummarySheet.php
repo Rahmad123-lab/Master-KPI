@@ -2,7 +2,7 @@
 
 namespace App\Exports\Sheets;
 
-use App\Models\KpiPointRequest;
+use App\Models\KpiAssessment;
 use App\Models\KpiPeriod;
 use Illuminate\Support\Collection;
 use Maatwebsite\Excel\Concerns\FromCollection;
@@ -33,39 +33,70 @@ class SummarySheet implements
         $this->periodId = $periodId;
     }
 
-    public function collection(): Collection
+    /**
+     * Query dasar penilaian yang sudah dipublikasikan
+     * dan termasuk cakupan Deputy Department Head.
+     */
+    private function publishedQuery()
     {
-        $query = KpiPointRequest::query()
-            ->where('status', 'approved')
-            ->whereNotNull('approved_points');
+        $query = KpiAssessment::query()
+            ->published()
+            ->visibleToDeputy();
 
-        if ($this->periodId) {
+        if ($this->periodId !== null) {
             $query->where('kpi_period_id', $this->periodId);
         }
 
-        $totalRequests = (clone $query)->count();
+        return $query;
+    }
 
-        $totalPoints = (clone $query)->sum('approved_points');
+    public function collection(): Collection
+    {
+        $query = $this->publishedQuery();
+
+        $totalAssessments = (clone $query)->count();
 
         $totalEmployees = (clone $query)
-            ->distinct('employee_id')
-            ->count('employee_id');
+            ->distinct()
+            ->count('user_id');
 
-        $totalSectionHeads = (clone $query)
-            ->distinct('submitted_by')
-            ->count('submitted_by');
+        $averageScore = (clone $query)
+            ->avg('total_score');
+
+        $highestScore = (clone $query)
+            ->max('total_score');
 
         return collect([
-            ['Total Point Disetujui', (float) $totalPoints, 'Point'],
-            ['Karyawan Penerima', $totalEmployees, 'Karyawan'],
-            ['Jumlah Pengajuan Disetujui', $totalRequests, 'Pengajuan'],
-            ['Section Head Pengaju', $totalSectionHeads, 'Orang'],
+            [
+                'Indikator' => 'Total Penilaian Dipublikasikan',
+                'Jumlah' => $totalAssessments,
+                'Satuan' => 'Penilaian',
+            ],
+            [
+                'Indikator' => 'Karyawan Telah Dinilai',
+                'Jumlah' => $totalEmployees,
+                'Satuan' => 'Karyawan',
+            ],
+            [
+                'Indikator' => 'Rata-rata Nilai KPI',
+                'Jumlah' => round((float) ($averageScore ?? 0), 2),
+                'Satuan' => 'Nilai',
+            ],
+            [
+                'Indikator' => 'Nilai KPI Tertinggi',
+                'Jumlah' => round((float) ($highestScore ?? 0), 2),
+                'Satuan' => 'Nilai',
+            ],
         ]);
     }
 
     public function headings(): array
     {
-        return ['Indikator', 'Jumlah', 'Satuan'];
+        return [
+            'Indikator',
+            'Jumlah',
+            'Satuan',
+        ];
     }
 
     public function title(): string
@@ -108,23 +139,24 @@ class SummarySheet implements
             AfterSheet::class => function (AfterSheet $event) {
                 $sheet = $event->sheet->getDelegate();
 
-                // Sisipkan empat baris untuk identitas laporan
+                // Sisipkan empat baris identitas laporan
                 $sheet->insertNewRowBefore(1, 4);
 
-                // Ambil nama periode
+                // Nama periode
                 $periodName = 'Semua Periode';
 
-                if ($this->periodId) {
+                if ($this->periodId !== null) {
                     $period = KpiPeriod::find($this->periodId);
 
-                    $periodName = $period?->period_name ?? 'Periode tidak ditemukan';
+                    $periodName = $period?->period_name
+                        ?? 'Periode tidak ditemukan';
                 }
 
                 // Judul laporan
                 $sheet->mergeCells('A1:C1');
                 $sheet->setCellValue(
                     'A1',
-                    'LAPORAN MONITORING PENAMBAHAN POINT KPI'
+                    'LAPORAN MONITORING HASIL PENILAIAN KPI'
                 );
 
                 // Identitas departemen
@@ -165,7 +197,7 @@ class SummarySheet implements
                     ],
                 ]);
 
-                // Styling nama departemen
+                // Styling departemen
                 $sheet->getStyle('A2:C2')->applyFromArray([
                     'font' => [
                         'bold' => true,
@@ -178,7 +210,7 @@ class SummarySheet implements
                     ],
                 ]);
 
-                // Styling informasi periode dan tanggal
+                // Styling periode dan tanggal
                 $sheet->getStyle('A3:C4')->applyFromArray([
                     'font' => [
                         'size' => 10,
@@ -190,28 +222,26 @@ class SummarySheet implements
                     ],
                 ]);
 
-                // Tinggi baris identitas laporan
+                // Tinggi baris identitas
                 $sheet->getRowDimension(1)->setRowHeight(32);
                 $sheet->getRowDimension(2)->setRowHeight(25);
                 $sheet->getRowDimension(3)->setRowHeight(21);
                 $sheet->getRowDimension(4)->setRowHeight(21);
-
-                // Header tabel sekarang berada di baris 5
                 $sheet->getRowDimension(5)->setRowHeight(28);
 
                 // Freeze header tabel
                 $sheet->freezePane('A6');
 
-                // Filter tabel ringkasan
+                // Filter tabel
                 $sheet->setAutoFilter('A5:C9');
 
-                // Format total point
-                $sheet->getStyle('B6')
+                // Format nilai KPI
+                $sheet->getStyle('B8:B9')
                     ->getNumberFormat()
                     ->setFormatCode('#,##0.00');
 
-                // Format jumlah karyawan dan pengajuan
-                $sheet->getStyle('B7:B9')
+                // Format jumlah penilaian dan karyawan
+                $sheet->getStyle('B6:B7')
                     ->getNumberFormat()
                     ->setFormatCode('#,##0');
 

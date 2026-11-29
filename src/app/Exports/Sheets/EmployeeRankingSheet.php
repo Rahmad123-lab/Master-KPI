@@ -2,7 +2,7 @@
 
 namespace App\Exports\Sheets;
 
-use App\Models\KpiPointRequest;
+use App\Models\KpiAssessment;
 use App\Models\KpiPeriod;
 use Illuminate\Support\Collection;
 use Maatwebsite\Excel\Concerns\FromCollection;
@@ -33,55 +33,72 @@ class EmployeeRankingSheet implements
         $this->periodId = $periodId;
     }
 
-    public function collection(): Collection
+    private function publishedQuery()
     {
-        $query = KpiPointRequest::query()
-            ->join(
-                'users',
-                'kpi_point_requests.employee_id',
-                '=',
-                'users.id'
-            )
-            ->where('kpi_point_requests.status', 'approved')
-            ->whereNotNull('kpi_point_requests.approved_points');
+        $query = KpiAssessment::query()
+            ->published()
+            ->visibleToDeputy()
+            ->with('employee');
 
-        if ($this->periodId) {
-            $query->where('kpi_point_requests.kpi_period_id', $this->periodId);
+        if ($this->periodId !== null) {
+            $query->where('kpi_period_id', $this->periodId);
         }
 
-        return $query
-            ->select(
-                'users.id',
-                'users.name',
-                'users.nik',
-                'users.position',
-                'users.department',
-                'users.division'
-            )
-            ->selectRaw('COUNT(kpi_point_requests.id) as total_requests')
-            ->selectRaw('SUM(kpi_point_requests.approved_points) as total_points')
-            ->groupBy(
-                'users.id',
-                'users.name',
-                'users.nik',
-                'users.position',
-                'users.department',
-                'users.division'
-            )
-            ->orderByDesc('total_points')
-            ->orderBy('users.name')
+        return $query;
+    }
+
+    public function collection(): Collection
+    {
+        return $this->publishedQuery()
             ->get()
+            ->groupBy('user_id')
+            ->map(function ($items) {
+                $employee = $items->first()->employee;
+
+                return [
+                    'nik' => $employee?->nik ?? '-',
+                    'name' => $employee?->name ?? 'Karyawan tidak ditemukan',
+                    'position' => $employee?->position ?? '-',
+                    'department' => $employee?->department ?? '-',
+                    'division' => $employee?->division ?? '-',
+                    'total_assessments' => $items->count(),
+                    'average_score' => round(
+                        (float) $items->avg('total_score'),
+                        2
+                    ),
+                    'highest_score' => round(
+                        (float) $items->max('total_score'),
+                        2
+                    ),
+                    'lowest_score' => round(
+                        (float) $items->min('total_score'),
+                        2
+                    ),
+                ];
+            })
+            ->sort(function ($a, $b) {
+                $scoreComparison = $b['average_score']
+                    <=> $a['average_score'];
+
+                if ($scoreComparison !== 0) {
+                    return $scoreComparison;
+                }
+
+                return strcasecmp($a['name'], $b['name']);
+            })
             ->values()
             ->map(function ($item, $index) {
                 return [
                     'Peringkat' => $index + 1,
-                    'NIK' => $item->nik,
-                    'Nama Karyawan' => $item->name,
-                    'Jabatan' => $item->position,
-                    'Departemen' => $item->department,
-                    'Divisi' => $item->division,
-                    'Jumlah Pengajuan Disetujui' => (int) $item->total_requests,
-                    'Total Point' => (float) $item->total_points,
+                    'NIK' => $item['nik'],
+                    'Nama Karyawan' => $item['name'],
+                    'Jabatan' => $item['position'],
+                    'Departemen' => $item['department'],
+                    'Divisi' => $item['division'],
+                    'Jumlah Penilaian' => $item['total_assessments'],
+                    'Rata-rata Nilai KPI' => $item['average_score'],
+                    'Nilai Tertinggi' => $item['highest_score'],
+                    'Nilai Terendah' => $item['lowest_score'],
                 ];
             });
     }
@@ -95,8 +112,10 @@ class EmployeeRankingSheet implements
             'Jabatan',
             'Departemen',
             'Divisi',
-            'Jumlah Pengajuan Disetujui',
-            'Total Point',
+            'Jumlah Penilaian',
+            'Rata-rata Nilai KPI',
+            'Nilai Tertinggi',
+            'Nilai Terendah',
         ];
     }
 
@@ -114,8 +133,10 @@ class EmployeeRankingSheet implements
             'D' => 28,
             'E' => 28,
             'F' => 22,
-            'G' => 32,
-            'H' => 18,
+            'G' => 20,
+            'H' => 24,
+            'I' => 20,
+            'J' => 20,
         ];
     }
 
@@ -153,38 +174,43 @@ class EmployeeRankingSheet implements
                 // Ambil periode KPI
                 $periodName = 'Semua Periode';
 
-                if ($this->periodId) {
+                if ($this->periodId !== null) {
                     $period = KpiPeriod::find($this->periodId);
-                    $periodName = $period?->period_name ?? 'Periode tidak ditemukan';
+
+                    $periodName = $period?->period_name
+                        ?? 'Periode tidak ditemukan';
                 }
 
                 // Judul laporan
-                $sheet->mergeCells('A1:H1');
+                $sheet->mergeCells('A1:J1');
                 $sheet->setCellValue(
                     'A1',
-                    'LAPORAN MONITORING PENAMBAHAN POINT KPI'
+                    'LAPORAN RANKING HASIL PENILAIAN KPI KARYAWAN'
                 );
 
                 // Nama departemen
-                $sheet->mergeCells('A2:H2');
+                $sheet->mergeCells('A2:J2');
                 $sheet->setCellValue(
                     'A2',
                     'DEPARTEMEN KENDALI DAN PENGUKURAN JIKONG'
                 );
 
                 // Periode KPI
-                $sheet->mergeCells('A3:H3');
-                $sheet->setCellValue('A3', 'Periode KPI: ' . $periodName);
+                $sheet->mergeCells('A3:J3');
+                $sheet->setCellValue(
+                    'A3',
+                    'Periode KPI: ' . $periodName
+                );
 
                 // Tanggal ekspor
-                $sheet->mergeCells('A4:H4');
+                $sheet->mergeCells('A4:J4');
                 $sheet->setCellValue(
                     'A4',
                     'Tanggal Ekspor: ' . now()->format('d-m-Y H:i')
                 );
 
                 // Styling judul utama
-                $sheet->getStyle('A1:H1')->applyFromArray([
+                $sheet->getStyle('A1:J1')->applyFromArray([
                     'font' => [
                         'bold' => true,
                         'size' => 16,
@@ -201,7 +227,7 @@ class EmployeeRankingSheet implements
                 ]);
 
                 // Styling departemen
-                $sheet->getStyle('A2:H2')->applyFromArray([
+                $sheet->getStyle('A2:J2')->applyFromArray([
                     'font' => [
                         'bold' => true,
                         'size' => 12,
@@ -214,7 +240,7 @@ class EmployeeRankingSheet implements
                 ]);
 
                 // Styling periode dan tanggal
-                $sheet->getStyle('A3:H4')->applyFromArray([
+                $sheet->getStyle('A3:J4')->applyFromArray([
                     'font' => [
                         'size' => 10,
                         'color' => ['rgb' => '475569'],
@@ -230,15 +256,15 @@ class EmployeeRankingSheet implements
                 $sheet->getRowDimension(2)->setRowHeight(25);
                 $sheet->getRowDimension(3)->setRowHeight(21);
                 $sheet->getRowDimension(4)->setRowHeight(21);
-                $sheet->getRowDimension(5)->setRowHeight(34);
+                $sheet->getRowDimension(5)->setRowHeight(36);
 
-                // Freeze header dan kolom identitas
+                // Freeze kolom identitas dan header
                 $sheet->freezePane('C6');
 
                 $lastRow = max($sheet->getHighestRow(), 5);
 
                 // Filter tabel
-                $sheet->setAutoFilter("A5:H{$lastRow}");
+                $sheet->setAutoFilter("A5:J{$lastRow}");
 
                 if ($lastRow >= 6) {
                     // Format peringkat
@@ -246,13 +272,13 @@ class EmployeeRankingSheet implements
                         ->getNumberFormat()
                         ->setFormatCode('0');
 
-                    // Format jumlah pengajuan
+                    // Format jumlah penilaian
                     $sheet->getStyle("G6:G{$lastRow}")
                         ->getNumberFormat()
                         ->setFormatCode('#,##0');
 
-                    // Format total point
-                    $sheet->getStyle("H6:H{$lastRow}")
+                    // Format nilai KPI
+                    $sheet->getStyle("H6:J{$lastRow}")
                         ->getNumberFormat()
                         ->setFormatCode('#,##0.00');
 
@@ -261,11 +287,11 @@ class EmployeeRankingSheet implements
                         ->getAlignment()
                         ->setHorizontal(Alignment::HORIZONTAL_CENTER);
 
-                    $sheet->getStyle("G6:H{$lastRow}")
+                    $sheet->getStyle("G6:J{$lastRow}")
                         ->getAlignment()
                         ->setHorizontal(Alignment::HORIZONTAL_CENTER);
 
-                    $sheet->getStyle("A6:H{$lastRow}")
+                    $sheet->getStyle("A6:J{$lastRow}")
                         ->getAlignment()
                         ->setVertical(Alignment::VERTICAL_CENTER);
 
@@ -278,16 +304,16 @@ class EmployeeRankingSheet implements
 
                     foreach ($topRanks as $row => $color) {
                         if ($row <= $lastRow) {
-                            $sheet->getStyle("A{$row}:H{$row}")
+                            $sheet->getStyle("A{$row}:J{$row}")
                                 ->getFill()
                                 ->setFillType('solid');
 
-                            $sheet->getStyle("A{$row}:H{$row}")
+                            $sheet->getStyle("A{$row}:J{$row}")
                                 ->getFill()
                                 ->getStartColor()
                                 ->setRGB($color);
 
-                            $sheet->getStyle("A{$row}:H{$row}")
+                            $sheet->getStyle("A{$row}:J{$row}")
                                 ->getFont()
                                 ->setBold(true);
                         }
@@ -299,7 +325,7 @@ class EmployeeRankingSheet implements
                 }
 
                 // Border tabel
-                $sheet->getStyle("A5:H{$lastRow}")
+                $sheet->getStyle("A5:J{$lastRow}")
                     ->getBorders()
                     ->getAllBorders()
                     ->setBorderStyle(Border::BORDER_THIN)

@@ -13,7 +13,7 @@ use Illuminate\Validation\Rule;
 
 class KpiAssessmentController extends Controller
 {
-    private const DEPARTMENT = 'Kendali & Pengukuran';
+    private const DEPARTMENT = 'Kendali dan Pengukuran';
 
     private const STATUSES = [
         'draft',
@@ -53,7 +53,8 @@ class KpiAssessmentController extends Controller
      * Hanya melihat assessment dengan assessor_id miliknya.
      *
      * Deputy:
-     * Melihat seluruh assessment departemen.
+     * Melihat assessment departemen Kendali dan Pengukuran
+     * serta assessment historis yang sudah diverifikasi.
      */
     private function accessibleAssessments(User $user)
     {
@@ -68,15 +69,7 @@ class KpiAssessmentController extends Controller
         }
 
         if ($user->isKpiDeputyApprover()) {
-            return $query->whereHas(
-                'employee',
-                function ($employeeQuery) {
-                    $employeeQuery->where(
-                        'department',
-                        self::DEPARTMENT
-                    );
-                }
-            );
+            return $query->visibleToDeputy();
         }
 
         abort(
@@ -105,12 +98,17 @@ class KpiAssessmentController extends Controller
 
     /**
      * Query karyawan aktif yang dapat dipilih Section Head.
+     *
+     * Nama departemen lama tetap diterima selama masa transisi.
      */
     private function eligibleEmployees(User $user)
     {
         return User::query()
             ->where('role', 'employee')
-            ->where('department', self::DEPARTMENT)
+            ->whereIn('department', [
+                self::DEPARTMENT,
+                'Kendali & Pengukuran',
+            ])
             ->where('employment_status', 'active')
             ->where('id', '!=', $user->id)
             ->orderBy('name');
@@ -215,7 +213,7 @@ class KpiAssessmentController extends Controller
         abort_unless(
             count($eligibleIds) === count($employeeIds),
             422,
-            'Terdapat karyawan yang tidak aktif atau bukan anggota departemen Kendali & Pengukuran.'
+            'Terdapat karyawan yang tidak aktif atau bukan anggota departemen Kendali dan Pengukuran.'
         );
 
         $createdCount = 0;

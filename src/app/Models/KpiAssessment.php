@@ -104,4 +104,27 @@ class KpiAssessment extends Model
     {
         return $query->where('kpi_period_id', $periodId);
     }
+    /**
+ * Assessment yang termasuk dalam cakupan Deputy Department Head.
+ *
+ * Mencakup:
+ * 1. Assessment karyawan Kendali dan Pengukuran.
+ * 2. Assessment historis yang sudah diverifikasi otomatis.
+ *
+ * Assessment historis karyawan Maintenance Listrik tetap dapat
+ * diakses tanpa mengubah departemen master karyawan.
+ */
+public function scopeVisibleToDeputy($query)
+{
+    return $query->where(function ($q) {
+        $q->whereHas('employee', function ($employeeQuery) {
+            $employeeQuery->whereIn('department', [
+                'Kendali dan Pengukuran',
+                'Kendali & Pengukuran',
+            ]);
+        })->orWhereHas('reviews', function ($reviewQuery) {
+            $reviewQuery->where('action', 'historical_verified');
+        });
+    });
+}
 }

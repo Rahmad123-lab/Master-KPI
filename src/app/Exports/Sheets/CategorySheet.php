@@ -2,7 +2,7 @@
 
 namespace App\Exports\Sheets;
 
-use App\Models\KpiPointRequest;
+use App\Models\KpiAssessment;
 use App\Models\KpiPeriod;
 use Illuminate\Support\Collection;
 use Maatwebsite\Excel\Concerns\FromCollection;
@@ -33,61 +33,58 @@ class CategorySheet implements
         $this->periodId = $periodId;
     }
 
-    public function collection(): Collection
+    private function publishedQuery()
     {
-        $query = KpiPointRequest::query()
-            ->join(
-                'kpi_point_rules',
-                'kpi_point_requests.kpi_point_rule_id',
-                '=',
-                'kpi_point_rules.id'
-            )
-            ->where('kpi_point_requests.status', 'approved')
-            ->whereNotNull('kpi_point_requests.approved_points');
+        $query = KpiAssessment::query()
+            ->published()
+            ->visibleToDeputy();
 
-        if ($this->periodId) {
-            $query->where('kpi_point_requests.kpi_period_id', $this->periodId);
+        if ($this->periodId !== null) {
+            $query->where('kpi_period_id', $this->periodId);
         }
 
-        return $query
-            ->select('kpi_point_rules.rule_name')
-            ->selectRaw('COUNT(kpi_point_requests.id) as total_requests')
-            ->selectRaw('SUM(kpi_point_requests.approved_points) as total_points')
-            ->groupBy(
-                'kpi_point_rules.id',
-                'kpi_point_rules.rule_name'
-            )
-            ->orderByDesc('total_points')
-            ->get()
-            ->map(function ($item) {
+        return $query;
+    }
+
+    public function collection(): Collection
+    {
+        return $this->publishedQuery()
+            ->get(['grade', 'total_score'])
+            ->groupBy(fn ($item) => $item->grade ?: 'Belum ada predikat')
+            ->map(function ($items, $grade) {
                 return [
-                    'Kategori Kegiatan' => $item->rule_name,
-                    'Jumlah Pengajuan' => (int) $item->total_requests,
-                    'Total Point' => (float) $item->total_points,
+                    'Predikat KPI' => $grade,
+                    'Jumlah Penilaian' => $items->count(),
+                    'Rata-rata Nilai' => round(
+                        (float) $items->avg('total_score'),
+                        2
+                    ),
                 ];
-            });
+            })
+            ->sortBy('Predikat KPI')
+            ->values();
     }
 
     public function headings(): array
     {
         return [
-            'Kategori Kegiatan',
-            'Jumlah Pengajuan',
-            'Total Point',
+            'Predikat KPI',
+            'Jumlah Penilaian',
+            'Rata-rata Nilai',
         ];
     }
 
     public function title(): string
     {
-        return 'Per Kategori';
+        return 'Distribusi Predikat';
     }
 
     public function columnWidths(): array
     {
         return [
-            'A' => 42,
-            'B' => 22,
-            'C' => 20,
+            'A' => 35,
+            'B' => 24,
+            'C' => 22,
         ];
     }
 
@@ -117,25 +114,25 @@ class CategorySheet implements
             AfterSheet::class => function (AfterSheet $event) {
                 $sheet = $event->sheet->getDelegate();
 
-                // Sisipkan ruang identitas laporan
+                // Ruang identitas laporan
                 $sheet->insertNewRowBefore(1, 4);
 
-                // Ambil periode KPI
                 $periodName = 'Semua Periode';
 
-                if ($this->periodId) {
+                if ($this->periodId !== null) {
                     $period = KpiPeriod::find($this->periodId);
-                    $periodName = $period?->period_name ?? 'Periode tidak ditemukan';
+                    $periodName = $period?->period_name
+                        ?? 'Periode tidak ditemukan';
                 }
 
                 // Judul laporan
                 $sheet->mergeCells('A1:C1');
                 $sheet->setCellValue(
                     'A1',
-                    'LAPORAN MONITORING PENAMBAHAN POINT KPI'
+                    'LAPORAN DISTRIBUSI PREDIKAT KPI'
                 );
 
-                // Nama departemen
+                // Identitas departemen
                 $sheet->mergeCells('A2:C2');
                 $sheet->setCellValue(
                     'A2',
@@ -144,7 +141,10 @@ class CategorySheet implements
 
                 // Periode
                 $sheet->mergeCells('A3:C3');
-                $sheet->setCellValue('A3', 'Periode KPI: ' . $periodName);
+                $sheet->setCellValue(
+                    'A3',
+                    'Periode KPI: ' . $periodName
+                );
 
                 // Tanggal ekspor
                 $sheet->mergeCells('A4:C4');
@@ -183,7 +183,7 @@ class CategorySheet implements
                     ],
                 ]);
 
-                // Styling periode dan tanggal
+                // Styling informasi periode
                 $sheet->getStyle('A3:C4')->applyFromArray([
                     'font' => [
                         'size' => 10,
@@ -195,28 +195,27 @@ class CategorySheet implements
                     ],
                 ]);
 
-                // Tinggi baris identitas
+                // Tinggi baris
                 $sheet->getRowDimension(1)->setRowHeight(32);
                 $sheet->getRowDimension(2)->setRowHeight(25);
                 $sheet->getRowDimension(3)->setRowHeight(21);
                 $sheet->getRowDimension(4)->setRowHeight(21);
                 $sheet->getRowDimension(5)->setRowHeight(28);
 
-                // Freeze header
+                // Freeze dan filter
                 $sheet->freezePane('A6');
-
-                // Filter tabel
-                $sheet->setAutoFilter('A5:C' . max($sheet->getHighestRow(), 5));
 
                 $lastRow = max($sheet->getHighestRow(), 5);
 
+                $sheet->setAutoFilter('A5:C' . $lastRow);
+
                 if ($lastRow >= 6) {
-                    // Format jumlah pengajuan
+                    // Format jumlah penilaian
                     $sheet->getStyle("B6:B{$lastRow}")
                         ->getNumberFormat()
                         ->setFormatCode('#,##0');
 
-                    // Format total point
+                    // Format rata-rata nilai
                     $sheet->getStyle("C6:C{$lastRow}")
                         ->getNumberFormat()
                         ->setFormatCode('#,##0.00');

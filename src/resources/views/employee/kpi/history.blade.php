@@ -74,8 +74,9 @@
         </section>
 
         {{-- SUMMARY --}}
-        <section class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <section class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
 
+            {{-- TOTAL PENILAIAN --}}
             <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
                 <p class="text-sm font-medium text-slate-500">
                     Total Penilaian Dipublikasikan
@@ -90,6 +91,24 @@
                 </p>
             </div>
 
+            {{-- RATA-RATA KPI --}}
+            <div class="rounded-xl border border-blue-200 bg-white p-5 shadow-sm">
+                <p class="text-sm font-medium text-slate-500">
+                    Rata-rata KPI
+                </p>
+
+                <p class="mt-3 text-3xl font-bold tracking-tight text-blue-600 tabular-nums">
+                    {{ $averageScore !== null
+                        ? number_format((float) $averageScore, 2, '.', ',')
+                        : '-' }}
+                </p>
+
+                <p class="mt-1 text-xs text-slate-400">
+                    Dari {{ number_format($averageCount) }} periode dengan nilai
+                </p>
+            </div>
+
+            {{-- TAHUN TERSEDIA --}}
             <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
                 <p class="text-sm font-medium text-slate-500">
                     Tahun Tersedia
@@ -147,6 +166,72 @@
             </form>
         </section>
 
+        {{-- MONTHLY KPI PERFORMANCE CHART --}}
+        <section class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+
+                <div>
+                    <h3 class="text-base font-bold text-slate-800">
+                        Grafik Performa KPI
+                    </h3>
+
+                    <p class="mt-1 text-sm text-slate-500">
+                        Rata-rata pencapaian KPI per bulan
+                    </p>
+                </div>
+
+                <span class="inline-flex w-fit items-center rounded-lg bg-slate-100 px-3 py-2 text-sm font-medium text-slate-600">
+                    Tahun {{ $chartYear }}
+                </span>
+
+            </div>
+
+            <div class="mt-6 rounded-xl border border-slate-200 p-4 sm:p-5">
+
+                <div class="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+
+                    <div>
+                        <h4 class="text-sm font-bold text-slate-800">
+                            Rata-rata Nilai KPI
+                        </h4>
+
+                        <p class="mt-1 text-xs text-slate-400">
+                            Perkembangan nilai bulanan karyawan
+                        </p>
+                    </div>
+
+                    <span class="inline-flex w-fit rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700">
+                        Tahun {{ $chartYear }}
+                    </span>
+
+                </div>
+
+                <div class="relative h-64 w-full sm:h-80">
+                    <canvas id="employeeKpiMonthlyChart"
+                            aria-label="Grafik perkembangan nilai KPI bulanan"
+                            role="img"></canvas>
+                </div>
+
+                <div id="kpiChartEmpty"
+                     class="hidden py-10 text-center">
+                    <p class="text-sm font-medium text-slate-600">
+                        Belum ada data KPI untuk tahun ini.
+                    </p>
+                    <p class="mt-1 text-xs text-slate-400">
+                        Grafik akan muncul setelah penilaian diterbitkan.
+                    </p>
+                </div>
+
+            </div>
+
+            <p class="mt-3 text-xs text-slate-400">
+                Catatan: Bulan tanpa penilaian tidak dihitung sebagai nilai nol.
+                Grafik hanya menggunakan hasil KPI yang telah dipublikasikan.
+            </p>
+
+        </section>
+
         {{-- HISTORY TABLE --}}
         <section class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
 
@@ -156,7 +241,7 @@
                 </h3>
 
                 <p class="mt-1 text-xs text-slate-500">
-                    Daftar hasil KPI berdasarkan periode publikasi.
+                    Daftar hasil KPI berdasarkan periode penilaian.
                 </p>
             </div>
 
@@ -290,10 +375,10 @@
                     </h4>
 
                     <p class="mt-1 text-sm leading-relaxed text-slate-600">
-                        Riwayat hanya menampilkan penilaian yang telah
-                        dipublikasikan secara resmi oleh Deputy Department Head.
-                        Penilaian yang masih dalam proses verifikasi tidak
-                        ditampilkan pada halaman ini.
+                        Riwayat menampilkan hasil penilaian KPI yang telah
+                        diverifikasi dan dipublikasikan oleh sistem.
+                        Karyawan dapat melihat nilai, grade, grafik perkembangan,
+                        dan riwayat penilaian untuk setiap periode yang tersedia.
                     </p>
                 </div>
             </div>
@@ -307,4 +392,147 @@
         </div>
 
     </div>
+
+    {{-- CHART.JS --}}
+    @once
+        <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+    @endonce
+
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            const canvas = document.getElementById('employeeKpiMonthlyChart');
+            const emptyState = document.getElementById('kpiChartEmpty');
+
+            if (!canvas) {
+                return;
+            }
+
+            const labels = @json($monthlyChart['labels'] ?? []);
+            const values = @json($monthlyChart['values'] ?? []);
+
+            const hasData = values.some(value => value !== null && value !== undefined);
+
+            if (!hasData) {
+                canvas.parentElement.classList.add('hidden');
+                emptyState.classList.remove('hidden');
+                return;
+            }
+
+            if (typeof Chart === 'undefined') {
+                console.error('Chart.js belum berhasil dimuat.');
+                return;
+            }
+
+            new Chart(canvas, {
+                type: 'line',
+
+                data: {
+                    labels: labels,
+
+                    datasets: [{
+                        label: 'Rata-rata Nilai KPI',
+
+                        data: values,
+
+                        borderColor: '#2563eb',
+                        backgroundColor: 'rgba(37, 99, 235, 0.10)',
+
+                        borderWidth: 3,
+                        fill: true,
+                        tension: 0.35,
+
+                        spanGaps: false,
+
+                        pointRadius: 4,
+                        pointHoverRadius: 6,
+
+                        pointBackgroundColor: '#2563eb',
+                        pointBorderColor: '#ffffff',
+                        pointBorderWidth: 2,
+
+                        pointHoverBackgroundColor: '#1d4ed8',
+                        pointHoverBorderColor: '#ffffff',
+                    }]
+                },
+
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+
+                    interaction: {
+                        intersect: false,
+                        mode: 'index',
+                    },
+
+                    plugins: {
+                        legend: {
+                            display: false,
+                        },
+
+                        tooltip: {
+                            backgroundColor: '#0f172a',
+                            titleColor: '#ffffff',
+                            bodyColor: '#e2e8f0',
+
+                            padding: 12,
+                            cornerRadius: 8,
+
+                            callbacks: {
+                                label: function (context) {
+                                    if (context.parsed.y === null) {
+                                        return 'Tidak ada penilaian';
+                                    }
+
+                                    return 'Nilai KPI: ' +
+                                        Number(context.parsed.y).toFixed(2);
+                                }
+                            }
+                        }
+                    },
+
+                    scales: {
+                        x: {
+                            grid: {
+                                display: false,
+                            },
+
+                            ticks: {
+                                color: '#64748b',
+                                font: {
+                                    size: 12,
+                                }
+                            },
+
+                            border: {
+                                display: false,
+                            }
+                        },
+
+                        y: {
+                            beginAtZero: true,
+                            suggestedMax: 100,
+
+                            ticks: {
+                                stepSize: 10,
+                                color: '#64748b',
+                                font: {
+                                    size: 12,
+                                }
+                            },
+
+                            grid: {
+                                color: '#e2e8f0',
+                                drawTicks: false,
+                            },
+
+                            border: {
+                                display: false,
+                            }
+                        }
+                    }
+                }
+            });
+        });
+    </script>
+
 </x-app-layout>

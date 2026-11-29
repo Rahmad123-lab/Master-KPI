@@ -1,4 +1,3 @@
-
 <x-app-layout>
 
     <x-slot name="header">
@@ -13,13 +12,13 @@
     </x-slot>
 
     @php
-        $maxCategoryPoints = max(
-            (float) $categorySummary->max('total_points'),
+        $maxGradeCount = max(
+            (int) $gradeSummary->max('total_assessments'),
             1
         );
 
-        $maxSectionPoints = max(
-            (float) $sectionHeadSummary->max('total_points'),
+        $maxAssessorCount = max(
+            (int) $sectionHeadSummary->max('total_assessments'),
             1
         );
 
@@ -42,7 +41,7 @@
                 </h1>
 
                 <p class="mt-1 text-sm text-slate-500">
-                    Pemantauan penambahan point KPI seluruh karyawan departemen.
+                    Pemantauan hasil penilaian KPI karyawan yang telah dipublikasikan.
                 </p>
             </div>
 
@@ -51,125 +50,106 @@
             </div>
         </section>
 
+        {{-- PERIOD FILTER --}}
+        <section class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <form action="{{ route('monitoring-kpi.index') }}"
+                  method="GET"
+                  class="flex flex-col gap-4 sm:flex-row sm:items-end">
 
-        
-{{-- PERIOD FILTER --}}
-<section class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+                <div class="w-full sm:max-w-xs">
+                    <label for="period_id"
+                           class="mb-2 block text-sm font-semibold text-slate-700">
+                        Filter Periode KPI
+                    </label>
 
-    <form action="{{ route('monitoring-kpi.index') }}"
-          method="GET"
-          class="flex flex-col gap-4 sm:flex-row sm:items-end">
+                    <select name="period_id"
+                            id="period_id"
+                            class="w-full rounded-lg border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500">
 
-        <div class="w-full sm:max-w-xs">
-            <label for="period_id"
-                   class="mb-2 block text-sm font-semibold text-slate-700">
-                Filter Periode KPI
-            </label>
+                        <option value="">Semua Periode</option>
 
-            <select name="period_id"
-                    id="period_id"
-                    class="w-full rounded-lg border-slate-300 text-sm focus:border-blue-500 focus:ring-blue-500">
+                        @foreach($periods as $period)
+                            <option value="{{ $period->id }}"
+                                @selected((string) $selectedPeriod === (string) $period->id)>
+                                {{ $period->period_name }}
+                            </option>
+                        @endforeach
+                    </select>
+                </div>
 
-                <option value="">Semua Periode</option>
+                <div class="flex flex-wrap gap-2">
+                    <button type="submit"
+                            class="inline-flex items-center justify-center rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700">
+                        Terapkan Filter
+                    </button>
 
-                @foreach($periods as $period)
-                    <option value="{{ $period->id }}"
-                        @selected((string) $selectedPeriod === (string) $period->id)>
-                        {{ $period->period_name }}
-                    </option>
-                @endforeach
+                    <a href="{{ route('monitoring-kpi.index') }}"
+                       class="inline-flex items-center justify-center rounded-lg border border-slate-300 px-5 py-2.5 text-sm font-semibold text-slate-600 transition hover:bg-slate-50">
+                        Reset
+                    </a>
 
-            </select>
-        </div>
+                    <a href="{{ route('monitoring-kpi.export', request()->only('period_id')) }}"
+                       style="background-color: #15803d; color: #ffffff;"
+                       class="inline-flex items-center justify-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold shadow-sm transition hover:opacity-90">
 
-        <div class="flex flex-wrap gap-2">
+                        <svg class="h-5 w-5"
+                             fill="none"
+                             stroke="currentColor"
+                             viewBox="0 0 24 24">
+                            <path stroke-linecap="round"
+                                  stroke-linejoin="round"
+                                  stroke-width="1.8"
+                                  d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v3h16v-3"/>
+                        </svg>
 
-            {{-- Terapkan Filter --}}
-            <button type="submit"
-                    class="inline-flex items-center justify-center rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700">
-                Terapkan Filter
-            </button>
+                        Export Excel
+                    </a>
+                </div>
+            </form>
 
-            {{-- Reset Filter --}}
-            <a href="{{ route('monitoring-kpi.index') }}"
-               class="inline-flex items-center justify-center rounded-lg border border-slate-300 px-5 py-2.5 text-sm font-semibold text-slate-600 transition hover:bg-slate-50">
-                Reset
-            </a>
-
-            {{-- Export Excel --}}
-            <a href="{{ route('monitoring-kpi.export', request()->only('period_id')) }}"
-            style="background-color: #15803d; color: #ffffff;"
-            class="inline-flex items-center justify-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold shadow-sm transition hover:opacity-90">
-
-                <svg class="h-5 w-5"
-                    fill="none"
-                    stroke="currentColor"
-                    viewBox="0 0 24 24">
-                    <path stroke-linecap="round"
-                        stroke-linejoin="round"
-                        stroke-width="1.8"
-                        d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v3h16v-3"/>
-                </svg>
-
-                Export Excel
-            </a>
-
-        </div>
-
-    </form>
-
-    <p class="mt-3 text-xs text-slate-400">
-        Periode aktif:
-        <span class="font-semibold text-slate-600">
-            {{ $selectedPeriodName }}
-        </span>
-    </p>
-
-</section>
-
+            <p class="mt-3 text-xs text-slate-400">
+                Periode yang ditampilkan:
+                <span class="font-semibold text-slate-600">
+                    {{ $selectedPeriodName }}
+                </span>
+            </p>
+        </section>
 
         {{-- STATISTICS --}}
         <section class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
 
-            {{-- Total Point --}}
+            {{-- Total Assessments --}}
             <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
                 <div class="flex items-center justify-between">
                     <p class="text-sm font-medium text-slate-500">
-                        Total Point Disetujui
+                        Penilaian Dipublikasikan
                     </p>
-
                     <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-700">
-                        <svg class="h-5 w-5" fill="none" stroke="currentColor"
-                             viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round"
-                                  stroke-width="1.8"
-                                  d="M12 8c-1.5 0-3 .7-3 2s1.5 2 3 2 3 1 3 2-1.5 2-3 2m0-8V6m0 2v8m0 2v-2m9-4a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                        <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+                                  d="M9 12l2 2 4-4m5-2a9 9 0 11-18 0 9 9 0 0118 0z"/>
                         </svg>
                     </span>
                 </div>
 
                 <p class="mt-4 text-3xl font-bold tracking-tight text-slate-900">
-                    {{ number_format((float) $totalApprovedPoints, 2, ',', '.') }}
+                    {{ number_format($totalAssessments) }}
                 </p>
 
                 <p class="mt-1 text-xs text-slate-400">
-                    Akumulasi point yang disetujui
+                    Total hasil penilaian yang dipublikasikan
                 </p>
             </div>
-
 
             {{-- Total Employees --}}
             <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
                 <div class="flex items-center justify-between">
                     <p class="text-sm font-medium text-slate-500">
-                        Karyawan Penerima
+                        Karyawan Telah Dinilai
                     </p>
-
                     <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-green-50 text-green-700">
-                        <svg class="h-5 w-5" fill="none" stroke="currentColor"
-                             viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round"
-                                  stroke-width="1.8"
+                        <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
                                   d="M17 20h5v-2a4 4 0 00-5-3.87M9 20H2v-2a4 4 0 017.75-1.4M15 20v-2a6 6 0 00-12 0v2m9-13a3 3 0 11-6 0 3 3 0 016 0zm7 2a3 3 0 11-6 0 3 3 0 016 0z"/>
                         </svg>
                     </span>
@@ -180,117 +160,90 @@
                 </p>
 
                 <p class="mt-1 text-xs text-slate-400">
-                    Karyawan memperoleh point
+                    Jumlah karyawan unik yang dinilai
                 </p>
             </div>
 
-
-            {{-- Total Requests --}}
+            {{-- Average Score --}}
             <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
                 <div class="flex items-center justify-between">
                     <p class="text-sm font-medium text-slate-500">
-                        Pengajuan Disetujui
+                        Rata-rata Nilai KPI
                     </p>
-
                     <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700">
-                        <svg class="h-5 w-5" fill="none" stroke="currentColor"
-                             viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round"
-                                  stroke-width="1.8"
-                                  d="M9 12l2 2 4-4m5-2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                        <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+                                  d="M4 19V5m0 14h16M7 15l4-4 3 2 5-7"/>
                         </svg>
                     </span>
                 </div>
 
                 <p class="mt-4 text-3xl font-bold tracking-tight text-slate-900">
-                    {{ number_format($totalRequests) }}
+                    {{ number_format((float) $averageScore, 2, ',', '.') }}
                 </p>
 
                 <p class="mt-1 text-xs text-slate-400">
-                    Total transaksi disetujui
+                    Rata-rata seluruh hasil penilaian
                 </p>
             </div>
 
-
-            {{-- Section Heads --}}
+            {{-- Highest Score --}}
             <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
                 <div class="flex items-center justify-between">
                     <p class="text-sm font-medium text-slate-500">
-                        Section Head Pengaju
+                        Nilai Tertinggi
                     </p>
-
                     <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
-                        <svg class="h-5 w-5" fill="none" stroke="currentColor"
-                             viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round"
-                                  stroke-width="1.8"
-                                  d="M16 18l2 2 4-4M12 14a4 4 0 100-8 4 4 0 000 8zm-8 6v-1a8 8 0 0116 0v1"/>
+                        <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+                                  d="M12 3l2.5 5.5 6 .7-4.4 4.1 1.2 5.9L12 16.2l-5.3 3 1.2-5.9L3.5 9.2l6-.7L12 3z"/>
                         </svg>
                     </span>
                 </div>
 
                 <p class="mt-4 text-3xl font-bold tracking-tight text-slate-900">
-                    {{ number_format($totalSectionHeads) }}
+                    {{ number_format((float) $highestScore, 2, ',', '.') }}
                 </p>
 
                 <p class="mt-1 text-xs text-slate-400">
-                    Section Head dengan pengajuan disetujui
+                    Nilai KPI tertinggi pada data terpilih
                 </p>
             </div>
 
         </section>
 
-
-        
-        {{-- MONTHLY POINT TREND --}}
+        {{-- MONTHLY TREND --}}
         <section class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
 
-            <div class="mb-6 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                    <h3 class="text-base font-bold text-slate-800">
-                        Tren Penambahan Point KPI
-                    </h3>
-                    <p class="mt-1 text-xs text-slate-500">
-                        Perkembangan point yang disetujui berdasarkan bulan kegiatan.
-                    </p>
-                </div>
-
-                <span class="inline-flex w-fit items-center gap-2 rounded-lg bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700">
-                    <span class="h-2 w-2 rounded-full bg-blue-600"></span>
-                    Total Point Disetujui
-                </span>
+            <div class="mb-6">
+                <h3 class="text-base font-bold text-slate-800">
+                    Tren Hasil Penilaian KPI
+                </h3>
+                <p class="mt-1 text-xs text-slate-500">
+                    Perkembangan rata-rata nilai KPI berdasarkan periode penilaian.
+                </p>
             </div>
 
             @if($monthlyTrend->isEmpty())
 
                 <div class="flex min-h-48 flex-col items-center justify-center text-center">
-                    <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-slate-400">
-                        <svg class="h-6 w-6" fill="none" stroke="currentColor"
-                            viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round"
-                                stroke-width="1.7"
-                                d="M3 3v18h18M7 14l4-4 4 4 6-7"/>
-                        </svg>
-                    </div>
-
                     <p class="text-sm font-semibold text-slate-600">
-                        Belum ada data tren point.
+                        Belum ada data penilaian yang dipublikasikan.
                     </p>
-
                     <p class="mt-1 text-xs text-slate-400">
-                        Grafik akan muncul setelah terdapat pengajuan yang disetujui.
+                        Grafik akan muncul setelah penilaian KPI dipublikasikan.
                     </p>
                 </div>
 
             @else
 
                 <div class="relative h-80 w-full">
-                    <canvas id="monthlyPointChart"></canvas>
+                    <canvas id="monthlyKpiChart"></canvas>
                 </div>
 
                 <div class="mt-5 border-t border-slate-100 pt-4">
                     <p class="text-xs text-slate-400">
-                        Data hanya mencakup pengajuan berstatus disetujui.
+                        Grafik menggunakan rata-rata nilai dari penilaian berstatus published.
                     </p>
                 </div>
 
@@ -301,7 +254,7 @@
         @if($monthlyTrend->isNotEmpty())
             <script>
                 document.addEventListener('DOMContentLoaded', function () {
-                    const canvas = document.getElementById('monthlyPointChart');
+                    const canvas = document.getElementById('monthlyKpiChart');
 
                     if (!canvas || !window.Chart) {
                         return;
@@ -311,12 +264,12 @@
                         $monthlyTrend->pluck('month_label')->values()
                     ) }};
 
-                    const pointData = {{ Illuminate\Support\Js::from(
-                        $monthlyTrend->pluck('total_points')->values()
+                    const scoreData = {{ Illuminate\Support\Js::from(
+                        $monthlyTrend->pluck('average_score')->values()
                     ) }};
 
-                    const requestData = {{ Illuminate\Support\Js::from(
-                        $monthlyTrend->pluck('total_requests')->values()
+                    const assessmentData = {{ Illuminate\Support\Js::from(
+                        $monthlyTrend->pluck('total_assessments')->values()
                     ) }};
 
                     new window.Chart(canvas, {
@@ -324,10 +277,9 @@
 
                         data: {
                             labels: labels,
-
                             datasets: [{
-                                label: 'Total Point Disetujui',
-                                data: pointData,
+                                label: 'Rata-rata Nilai KPI',
+                                data: scoreData,
                                 borderColor: '#2563eb',
                                 backgroundColor: 'rgba(37, 99, 235, 0.10)',
                                 borderWidth: 3,
@@ -361,11 +313,11 @@
                                     callbacks: {
                                         label: function(context) {
                                             const index = context.dataIndex;
-                                            const points = Number(context.raw).toLocaleString('id-ID');
+                                            const score = Number(context.raw).toLocaleString('id-ID');
 
                                             return [
-                                                'Total Point: ' + points + ' pt',
-                                                'Pengajuan Disetujui: ' + requestData[index]
+                                                'Rata-rata Nilai: ' + score,
+                                                'Jumlah Penilaian: ' + assessmentData[index]
                                             ];
                                         }
                                     }
@@ -384,13 +336,13 @@
 
                                 y: {
                                     beginAtZero: true,
+                                    suggestedMax: 100,
                                     ticks: {
-                                        color: '#64748b',
-                                        precision: 0
+                                        color: '#64748b'
                                     },
                                     title: {
                                         display: true,
-                                        text: 'Total Point'
+                                        text: 'Nilai KPI'
                                     }
                                 }
                             }
@@ -400,29 +352,26 @@
             </script>
         @endif
 
-
-
-        {{-- CATEGORY SUMMARY --}}
+        {{-- GRADE AND ASSESSOR SUMMARY --}}
         <section class="grid grid-cols-1 gap-5 xl:grid-cols-2">
 
+            {{-- GRADE SUMMARY --}}
             <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
 
                 <div class="mb-5">
                     <h3 class="text-base font-bold text-slate-800">
-                        Distribusi Point per Kategori
+                        Distribusi Predikat KPI
                     </h3>
-
                     <p class="mt-1 text-xs text-slate-500">
-                        Perbandingan point berdasarkan jenis kegiatan.
+                        Sebaran hasil penilaian berdasarkan predikat.
                     </p>
                 </div>
 
-                @forelse($categorySummary as $category)
+                @forelse($gradeSummary as $grade)
 
                     @php
                         $percentage = (
-                            (float) $category->total_points
-                            / $maxCategoryPoints
+                            $grade->total_assessments / $maxGradeCount
                         ) * 100;
                     @endphp
 
@@ -431,17 +380,16 @@
                         <div class="mb-2 flex items-start justify-between gap-3">
                             <div>
                                 <p class="text-sm font-semibold text-slate-700">
-                                    {{ $category->rule_name }}
+                                    {{ $grade->grade }}
                                 </p>
-
                                 <p class="mt-0.5 text-xs text-slate-400">
-                                    {{ $category->total_requests }} pengajuan disetujui
+                                    {{ number_format($grade->total_assessments) }} penilaian
                                 </p>
                             </div>
 
                             <p class="whitespace-nowrap text-sm font-bold text-slate-800">
-                                {{ number_format((float) $category->total_points, 2, ',', '.') }}
-                                <span class="text-xs font-normal text-slate-400">pt</span>
+                                {{ number_format((float) $grade->average_score, 2, ',', '.') }}
+                                <span class="text-xs font-normal text-slate-400">rata-rata</span>
                             </p>
                         </div>
 
@@ -457,10 +405,7 @@
 
                     <div class="py-10 text-center">
                         <p class="text-sm font-medium text-slate-500">
-                            Belum ada data kategori.
-                        </p>
-                        <p class="mt-1 text-xs text-slate-400">
-                            Data akan muncul setelah pengajuan disetujui.
+                            Belum ada data predikat.
                         </p>
                     </div>
 
@@ -468,17 +413,15 @@
 
             </div>
 
-
-            {{-- SECTION HEAD SUMMARY --}}
+            {{-- ASSESSOR SUMMARY --}}
             <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
 
                 <div class="mb-5">
                     <h3 class="text-base font-bold text-slate-800">
                         Rekap Section Head
                     </h3>
-
                     <p class="mt-1 text-xs text-slate-500">
-                        Kontribusi pengajuan berdasarkan Section Head.
+                        Rekap penilaian berdasarkan Section Head yang melakukan penilaian.
                     </p>
                 </div>
 
@@ -486,8 +429,7 @@
 
                     @php
                         $percentage = (
-                            (float) $sectionHead->total_points
-                            / $maxSectionPoints
+                            $sectionHead->total_assessments / $maxAssessorCount
                         ) * 100;
                     @endphp
 
@@ -498,15 +440,15 @@
                                 <p class="text-sm font-semibold text-slate-700">
                                     {{ $sectionHead->name }}
                                 </p>
-
                                 <p class="mt-0.5 text-xs text-slate-400">
-                                    {{ $sectionHead->total_requests }} pengajuan disetujui
+                                    {{ number_format($sectionHead->total_assessments) }} penilaian
+                                    · {{ number_format($sectionHead->total_employees) }} karyawan
                                 </p>
                             </div>
 
                             <p class="whitespace-nowrap text-sm font-bold text-slate-800">
-                                {{ number_format((float) $sectionHead->total_points, 2, ',', '.') }}
-                                <span class="text-xs font-normal text-slate-400">pt</span>
+                                {{ number_format((float) $sectionHead->average_score, 2, ',', '.') }}
+                                <span class="text-xs font-normal text-slate-400">rata-rata</span>
                             </p>
                         </div>
 
@@ -524,9 +466,6 @@
                         <p class="text-sm font-medium text-slate-500">
                             Belum ada data Section Head.
                         </p>
-                        <p class="mt-1 text-xs text-slate-400">
-                            Rekap akan muncul setelah pengajuan disetujui.
-                        </p>
                     </div>
 
                 @endforelse
@@ -535,17 +474,15 @@
 
         </section>
 
-
         {{-- EMPLOYEE RANKING --}}
         <section class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
 
             <div class="border-b border-slate-100 p-5">
                 <h3 class="text-base font-bold text-slate-800">
-                    Rekap Point per Karyawan
+                    Ranking Hasil Penilaian Karyawan
                 </h3>
-
                 <p class="mt-1 text-xs text-slate-500">
-                    Daftar karyawan berdasarkan total point tambahan yang disetujui.
+                    Urutan karyawan berdasarkan rata-rata nilai KPI pada periode yang dipilih.
                 </p>
             </div>
 
@@ -553,7 +490,7 @@
 
                 <div class="px-5 py-12 text-center">
                     <p class="text-sm font-medium text-slate-500">
-                        Belum ada karyawan yang memperoleh point tambahan.
+                        Belum ada hasil penilaian karyawan.
                     </p>
                 </div>
 
@@ -565,27 +502,25 @@
                         <thead class="bg-slate-50">
                             <tr>
                                 <th class="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
-                                    No.
+                                    Ranking
                                 </th>
-
                                 <th class="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
                                     Karyawan
                                 </th>
-
                                 <th class="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
                                     NIK
                                 </th>
-
                                 <th class="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
                                     Jabatan
                                 </th>
-
                                 <th class="px-5 py-3 text-center text-xs font-semibold uppercase tracking-wider text-slate-500">
-                                    Pengajuan
+                                    Penilaian
                                 </th>
-
+                                <th class="px-5 py-3 text-center text-xs font-semibold uppercase tracking-wider text-slate-500">
+                                    Predikat
+                                </th>
                                 <th class="px-5 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500">
-                                    Total Point
+                                    Rata-rata Nilai
                                 </th>
                             </tr>
                         </thead>
@@ -596,7 +531,7 @@
 
                                 <tr class="transition hover:bg-slate-50">
 
-                                    <td class="px-5 py-4 text-sm text-slate-500">
+                                    <td class="px-5 py-4 text-sm font-semibold text-slate-500">
                                         {{ $index + 1 }}
                                     </td>
 
@@ -604,28 +539,32 @@
                                         <p class="text-sm font-semibold text-slate-800">
                                             {{ $employee->name }}
                                         </p>
-
                                         <p class="mt-1 text-xs text-slate-400">
-                                            {{ $employee->department ?? '-' }}
+                                            {{ $employee->department }}
                                         </p>
                                     </td>
 
                                     <td class="whitespace-nowrap px-5 py-4 text-sm text-slate-600">
-                                        {{ $employee->nik ?? '-' }}
+                                        {{ $employee->nik }}
                                     </td>
 
                                     <td class="whitespace-nowrap px-5 py-4 text-sm text-slate-600">
-                                        {{ $employee->position ?? '-' }}
+                                        {{ $employee->position }}
                                     </td>
 
                                     <td class="px-5 py-4 text-center text-sm text-slate-600">
-                                        {{ number_format($employee->total_requests) }}
+                                        {{ number_format($employee->total_assessments) }}
+                                    </td>
+
+                                    <td class="px-5 py-4 text-center">
+                                        <span class="inline-flex rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700">
+                                            {{ $employee->latest_grade ?? '-' }}
+                                        </span>
                                     </td>
 
                                     <td class="whitespace-nowrap px-5 py-4 text-right">
                                         <span class="inline-flex rounded-lg bg-green-50 px-3 py-1.5 text-sm font-bold text-green-700">
-                                            {{ number_format((float) $employee->total_points, 2, ',', '.') }}
-                                            pt
+                                            {{ number_format((float) $employee->average_score, 2, ',', '.') }}
                                         </span>
                                     </td>
 
@@ -642,25 +581,23 @@
 
         </section>
 
-
-        {{-- APPROVED REQUEST HISTORY --}}
+        {{-- PUBLISHED ASSESSMENT HISTORY --}}
         <section class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
 
             <div class="border-b border-slate-100 p-5">
                 <h3 class="text-base font-bold text-slate-800">
-                    Riwayat Persetujuan
+                    Riwayat Publikasi Penilaian
                 </h3>
-
                 <p class="mt-1 text-xs text-slate-500">
-                    Daftar pengajuan yang telah disetujui oleh Deputy Department Head.
+                    Daftar hasil penilaian KPI yang telah dipublikasikan kepada karyawan.
                 </p>
             </div>
 
-            @if($latestRequests->isEmpty())
+            @if($latestAssessments->isEmpty())
 
                 <div class="px-5 py-12 text-center">
                     <p class="text-sm font-medium text-slate-500">
-                        Belum ada riwayat persetujuan.
+                        Belum ada riwayat publikasi penilaian.
                     </p>
                 </div>
 
@@ -672,75 +609,67 @@
                         <thead class="bg-slate-50">
                             <tr>
                                 <th class="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
-                                    Nomor / Kegiatan
-                                </th>
-
-                                <th class="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
                                     Karyawan
                                 </th>
-
                                 <th class="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
-                                    Section Head
+                                    NIK
                                 </th>
-
                                 <th class="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
-                                    Kategori
+                                    Periode
                                 </th>
-
                                 <th class="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
-                                    Disetujui Pada
+                                    Assessor
                                 </th>
-
+                                <th class="px-5 py-3 text-center text-xs font-semibold uppercase tracking-wider text-slate-500">
+                                    Predikat
+                                </th>
                                 <th class="px-5 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500">
-                                    Point
+                                    Nilai KPI
+                                </th>
+                                <th class="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
+                                    Dipublikasikan
                                 </th>
                             </tr>
                         </thead>
 
                         <tbody class="divide-y divide-slate-100">
 
-                            @foreach($latestRequests as $item)
+                            @foreach($latestAssessments as $item)
 
                                 <tr class="transition hover:bg-slate-50">
 
                                     <td class="px-5 py-4">
-                                        <a href="{{ route('kpi-point-requests.show', $item->id) }}"
-                                           class="text-sm font-semibold text-blue-600 hover:text-blue-800">
-                                            {{ $item->title }}
-                                        </a>
-
-                                        <p class="mt-1 text-xs text-slate-400">
-                                            {{ $item->request_number }}
-                                        </p>
-                                    </td>
-
-                                    <td class="px-5 py-4">
-                                        <p class="text-sm font-medium text-slate-700">
+                                        <p class="text-sm font-semibold text-slate-800">
                                             {{ $item->employee->name ?? '-' }}
                                         </p>
-
-                                        <p class="mt-1 text-xs text-slate-400">
-                                            {{ $item->employee->nik ?? '-' }}
-                                        </p>
-                                    </td>
-
-                                    <td class="px-5 py-4 text-sm text-slate-600">
-                                        {{ $item->submitter->name ?? '-' }}
-                                    </td>
-
-                                    <td class="px-5 py-4 text-sm text-slate-600">
-                                        {{ $item->rule->rule_name ?? '-' }}
                                     </td>
 
                                     <td class="whitespace-nowrap px-5 py-4 text-sm text-slate-600">
-                                        {{ $item->reviewed_at?->format('d M Y H:i') ?? '-' }}
+                                        {{ $item->employee->nik ?? '-' }}
+                                    </td>
+
+                                    <td class="whitespace-nowrap px-5 py-4 text-sm text-slate-600">
+                                        {{ $item->period->period_name ?? '-' }}
+                                    </td>
+
+                                    <td class="px-5 py-4 text-sm text-slate-600">
+                                        {{ $item->assessor->name ?? '-' }}
+                                    </td>
+
+                                    <td class="px-5 py-4 text-center">
+                                        <span class="inline-flex rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700">
+                                            {{ $item->grade ?? '-' }}
+                                        </span>
                                     </td>
 
                                     <td class="whitespace-nowrap px-5 py-4 text-right">
                                         <span class="text-sm font-bold text-green-700">
-                                            {{ number_format((float) $item->approved_points, 2, ',', '.') }}
-                                            pt
+                                            {{ number_format((float) $item->total_score, 2, ',', '.') }}
                                         </span>
+                                    </td>
+
+                                    <td class="whitespace-nowrap px-5 py-4 text-sm text-slate-600">
+                                        {{ $item->published_at?->format('d M Y H:i') ?? '-' }}
                                     </td>
 
                                 </tr>
@@ -753,18 +682,17 @@
                 </div>
 
                 <div class="border-t border-slate-100 px-5 py-4">
-                    {{ $latestRequests->links() }}
+                    {{ $latestAssessments->links() }}
                 </div>
 
             @endif
 
         </section>
 
-
         {{-- FOOTER --}}
         <div class="border-t border-slate-200 pt-4">
             <p class="text-xs text-slate-400">
-                KPI Kendali & Pengukuran · Power Station · © {{ date('Y') }}
+                Departemen Kendali dan Pengukuran · Power Station · © {{ date('Y') }}
             </p>
         </div>
 

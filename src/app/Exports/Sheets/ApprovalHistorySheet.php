@@ -2,9 +2,12 @@
 
 namespace App\Exports\Sheets;
 
-use App\Models\KpiPointRequest;
+use App\Exports\Support\KpiAssessorMap;
+use App\Models\KpiAssessment;
 use App\Models\KpiPeriod;
+use App\Models\User;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Maatwebsite\Excel\Concerns\FromCollection;
 use Maatwebsite\Excel\Concerns\WithHeadings;
 use Maatwebsite\Excel\Concerns\WithTitle;
@@ -33,87 +36,196 @@ class ApprovalHistorySheet implements
         $this->periodId = $periodId;
     }
 
-    public function collection(): Collection
+    private function publishedQuery()
     {
-        $query = KpiPointRequest::query()
+        $query = KpiAssessment::query()
+            ->published()
+            ->visibleToDeputy()
             ->with([
-                'employee:id,name,nik',
-                'submitter:id,name,nik',
-                'reviewer:id,name',
-                'rule:id,rule_name',
-                'period:id,period_name',
-            ])
-            ->where('status', 'approved')
-            ->whereNotNull('approved_points');
+                'period',
+                'employee',
+                'assessor',
+                'publisher',
+            ]);
 
-        if ($this->periodId) {
+        if ($this->periodId !== null) {
             $query->where('kpi_period_id', $this->periodId);
         }
 
-        return $query
-            ->orderByDesc('reviewed_at')
+        return $query;
+    }
+
+    public function collection(): Collection
+    {
+        $assessments = $this->publishedQuery()
+            ->orderByDesc('published_at')
             ->orderByDesc('id')
+            ->get();
+
+        if ($assessments->isEmpty()) {
+            return collect();
+        }
+
+        $reviews = DB::table('kpi_assessment_reviews')
+            ->whereIn('kpi_assessment_id', $assessments->pluck('id'))
+            ->orderBy('created_at')
+            ->orderBy('id')
             ->get()
-            ->map(function ($item) {
-                return [
-                    'Nomor Pengajuan' => $item->request_number,
-                    'Periode KPI' => $item->period?->period_name,
-                    'Tanggal Kegiatan' => $item->event_date
-                        ? $item->event_date->format('d-m-Y')
-                        : null,
-                    'Nama Kegiatan' => $item->title,
-                    'Nama Karyawan' => $item->employee?->name,
-                    'NIK Karyawan' => $item->employee?->nik,
-                    'Kategori' => $item->rule?->rule_name,
-                    'Section Head Pengaju' => $item->submitter?->name,
-                    'Point Disetujui' => (float) $item->approved_points,
-                    'Disetujui Oleh' => $item->reviewer?->name,
-                    'Tanggal Persetujuan' => $item->reviewed_at
-                        ? $item->reviewed_at->format('d-m-Y H:i')
-                        : null,
-                    'Catatan Review' => $item->review_notes,
-                ];
-            });
+            ->groupBy('kpi_assessment_id');
+
+        $actorIds = $reviews
+            ->flatMap(fn ($items) => $items->pluck('actor_id'))
+            ->merge($assessments->pluck('verified_by'))
+            ->filter()
+            ->unique()
+            ->values();
+
+        $actors = User::query()
+            ->whereIn('id', $actorIds)
+            ->get()
+            ->keyBy('id');
+
+        return $assessments->map(function ($item) use ($reviews, $actors) {
+            $itemReviews = $reviews->get($item->id, collect());
+
+            $approval = $itemReviews
+                ->where('action', 'approved')
+                ->sortByDesc('created_at')
+                ->first();
+
+            $historicalVerification = $itemReviews
+                ->where('action', 'historical_verified')
+                ->sortByDesc('created_at')
+                ->first();
+
+            $mappedAssessor = KpiAssessorMap::resolve(
+                $item->employee?->nik,
+                $item->period?->period_name
+            );
+
+            $verifier = $item->verified_by
+                ? $actors->get($item->verified_by)
+                : null;
+
+            $approver = $approval?->actor_id
+                ? $actors->get($approval->actor_id)
+                : null;
+
+            if (!$approval) {
+                $publicationMethod = 'Tidak ada catatan persetujuan';
+                $auditStatus = 'Perlu pemeriksaan';
+                $approvedBy = '-';
+            } elseif ($approval->actor_id === null) {
+                $publicationMethod = 'Publikasi otomatis historis';
+                $auditStatus = 'Tercatat - otomatis';
+                $approvedBy = 'Sistem';
+            } else {
+                $publicationMethod = 'Persetujuan manual';
+                $auditStatus = 'Disetujui';
+                $approvedBy = $approver?->name ?? 'User tidak ditemukan';
+            }
+
+            return [
+                'Periode KPI' => $item->period?->period_name ?? '-',
+
+                'NIK Karyawan' => $item->employee?->nik ?? '-',
+
+                'Nama Karyawan' => $item->employee?->name
+                    ?? 'Karyawan tidak ditemukan',
+
+                'Jabatan' => $item->employee?->position ?? '-',
+
+                'Penilai' => $mappedAssessor ?? 'Penilai tidak terpetakan',
+
+                'Verifikator' => $verifier?->name
+                    ?? ($item->verified_by ? 'User tidak ditemukan' : '-'),
+
+                'Nilai Dasar' => $item->base_score !== null
+                    ? (float) $item->base_score
+                    : null,
+
+                'Nilai Akhir KPI' => $item->total_score !== null
+                    ? (float) $item->total_score
+                    : null,
+
+                'Predikat' => $item->grade ?? '-',
+
+                'Status Assessment' => $item->status ?? '-',
+
+                'Metode Publikasi' => $publicationMethod,
+
+                'Disetujui Oleh' => $approvedBy,
+
+                'Catatan Persetujuan' => $approval?->notes ?? '-',
+
+                'Verifikasi Historis' => $historicalVerification
+                    ? 'Terverifikasi'
+                    : 'Tidak tercatat',
+
+                'Catatan Verifikasi Historis' =>
+                    $historicalVerification?->notes ?? '-',
+
+                'Status Audit' => $auditStatus,
+
+                'Dipublikasikan Oleh' => $item->publisher?->name ?? '-',
+
+                'Tanggal Publikasi' => $item->published_at
+                    ? $item->published_at->format('d-m-Y H:i')
+                    : null,
+            ];
+        });
     }
 
     public function headings(): array
     {
         return [
-            'Nomor Pengajuan',
             'Periode KPI',
-            'Tanggal Kegiatan',
-            'Nama Kegiatan',
-            'Nama Karyawan',
             'NIK Karyawan',
-            'Kategori',
-            'Section Head Pengaju',
-            'Point Disetujui',
+            'Nama Karyawan',
+            'Jabatan',
+            'Penilai',
+            'Verifikator',
+            'Nilai Dasar',
+            'Nilai Akhir KPI',
+            'Predikat',
+            'Status Assessment',
+            'Metode Publikasi',
             'Disetujui Oleh',
-            'Tanggal Persetujuan',
-            'Catatan Review',
+            'Catatan Persetujuan',
+            'Verifikasi Historis',
+            'Catatan Verifikasi Historis',
+            'Status Audit',
+            'Dipublikasikan Oleh',
+            'Tanggal Publikasi',
         ];
     }
 
     public function title(): string
     {
-        return 'Riwayat Persetujuan';
+        return 'Riwayat Publikasi';
     }
 
     public function columnWidths(): array
     {
         return [
-            'A' => 23,
+            'A' => 20,
             'B' => 18,
-            'C' => 18,
-            'D' => 35,
-            'E' => 28,
-            'F' => 18,
-            'G' => 35,
-            'H' => 28,
-            'I' => 18,
-            'J' => 28,
-            'K' => 24,
-            'L' => 40,
+            'C' => 28,
+            'D' => 24,
+            'E' => 30,
+            'F' => 28,
+            'G' => 16,
+            'H' => 19,
+            'I' => 15,
+            'J' => 19,
+            'K' => 30,
+            'L' => 30,
+            'M' => 42,
+            'N' => 22,
+            'O' => 48,
+            'P' => 24,
+            'Q' => 30,
+            'R' => 23,
         ];
     }
 
@@ -124,7 +236,7 @@ class ApprovalHistorySheet implements
                 'font' => [
                     'bold' => true,
                     'color' => ['rgb' => 'FFFFFF'],
-                    'size' => 11,
+                    'size' => 10,
                 ],
                 'fill' => [
                     'fillType' => 'solid',
@@ -144,48 +256,47 @@ class ApprovalHistorySheet implements
         return [
             AfterSheet::class => function (AfterSheet $event) {
                 $sheet = $event->sheet->getDelegate();
+                $sheet->insertNewRowBefore(1, 5);
 
-                // Sisipkan empat baris identitas laporan
-                $sheet->insertNewRowBefore(1, 4);
-
-                // Ambil periode KPI
                 $periodName = 'Semua Periode';
 
-                if ($this->periodId) {
+                if ($this->periodId !== null) {
                     $period = KpiPeriod::find($this->periodId);
                     $periodName = $period?->period_name ?? 'Periode tidak ditemukan';
                 }
 
-                // Judul laporan
-                $sheet->mergeCells('A1:L1');
+                $sheet->mergeCells('A1:R1');
                 $sheet->setCellValue(
                     'A1',
-                    'LAPORAN MONITORING PENAMBAHAN POINT KPI'
+                    'LAPORAN RIWAYAT PUBLIKASI HASIL PENILAIAN KPI'
                 );
 
-                // Nama departemen
-                $sheet->mergeCells('A2:L2');
+                $sheet->mergeCells('A2:R2');
                 $sheet->setCellValue(
                     'A2',
-                    'DEPARTEMEN KENDALI DAN PENGUKURAN JIKONG'
+                    'DEPARTEMEN KENDALI DAN PENGUKURAN'
                 );
 
-                // Periode KPI
-                $sheet->mergeCells('A3:L3');
+                $sheet->mergeCells('A3:R3');
                 $sheet->setCellValue('A3', 'Periode KPI: ' . $periodName);
 
-                // Tanggal ekspor
-                $sheet->mergeCells('A4:L4');
+                $sheet->mergeCells('A4:R4');
                 $sheet->setCellValue(
                     'A4',
                     'Tanggal Ekspor: ' . now()->format('d-m-Y H:i')
                 );
 
-                // Styling judul utama
-                $sheet->getStyle('A1:L1')->applyFromArray([
+                $sheet->mergeCells('A5:R5');
+                $sheet->setCellValue(
+                    'A5',
+                    'Penilai bersumber dari Laporan KPI Personal 2026 berdasarkan NIK. '
+                    . 'Verifikator, persetujuan, dan penerbit bersumber dari database.'
+                );
+
+                $sheet->getStyle('A1:R1')->applyFromArray([
                     'font' => [
                         'bold' => true,
-                        'size' => 16,
+                        'size' => 15,
                         'color' => ['rgb' => 'FFFFFF'],
                     ],
                     'fill' => [
@@ -198,8 +309,7 @@ class ApprovalHistorySheet implements
                     ],
                 ]);
 
-                // Styling departemen
-                $sheet->getStyle('A2:L2')->applyFromArray([
+                $sheet->getStyle('A2:R2')->applyFromArray([
                     'font' => [
                         'bold' => true,
                         'size' => 12,
@@ -207,76 +317,80 @@ class ApprovalHistorySheet implements
                     ],
                     'alignment' => [
                         'horizontal' => Alignment::HORIZONTAL_CENTER,
-                        'vertical' => Alignment::VERTICAL_CENTER,
                     ],
                 ]);
 
-                // Styling periode dan tanggal
-                $sheet->getStyle('A3:L4')->applyFromArray([
+                $sheet->getStyle('A3:R4')->applyFromArray([
                     'font' => [
                         'size' => 10,
                         'color' => ['rgb' => '475569'],
                     ],
                     'alignment' => [
                         'horizontal' => Alignment::HORIZONTAL_CENTER,
-                        'vertical' => Alignment::VERTICAL_CENTER,
                     ],
                 ]);
 
-                // Tinggi baris identitas
+                $sheet->getStyle('A5:R5')->applyFromArray([
+                    'font' => [
+                        'italic' => true,
+                        'size' => 9,
+                        'color' => ['rgb' => '9A3412'],
+                    ],
+                    'fill' => [
+                        'fillType' => 'solid',
+                        'startColor' => ['rgb' => 'FFF7ED'],
+                    ],
+                    'alignment' => [
+                        'vertical' => Alignment::VERTICAL_CENTER,
+                        'wrapText' => true,
+                    ],
+                ]);
+
                 $sheet->getRowDimension(1)->setRowHeight(32);
                 $sheet->getRowDimension(2)->setRowHeight(25);
                 $sheet->getRowDimension(3)->setRowHeight(21);
                 $sheet->getRowDimension(4)->setRowHeight(21);
                 $sheet->getRowDimension(5)->setRowHeight(36);
+                $sheet->getRowDimension(6)->setRowHeight(42);
 
-                // Freeze header dan tiga kolom identitas
-                $sheet->freezePane('D6');
+                $sheet->freezePane('C7');
 
-                $lastRow = max($sheet->getHighestRow(), 5);
+                $lastRow = max($sheet->getHighestRow(), 6);
+                $sheet->setAutoFilter("A6:R{$lastRow}");
 
-                // Filter tabel
-                $sheet->setAutoFilter("A5:L{$lastRow}");
-
-                if ($lastRow >= 6) {
-                    // Format point
-                    $sheet->getStyle("I6:I{$lastRow}")
+                if ($lastRow >= 7) {
+                    $sheet->getStyle("G7:H{$lastRow}")
                         ->getNumberFormat()
                         ->setFormatCode('#,##0.00');
 
-                    // Alignment point
-                    $sheet->getStyle("I6:I{$lastRow}")
+                    $sheet->getStyle("G7:J{$lastRow}")
                         ->getAlignment()
                         ->setHorizontal(Alignment::HORIZONTAL_CENTER);
 
-                    // Alignment tanggal
-                    $sheet->getStyle("C6:C{$lastRow}")
+                    $sheet->getStyle("N7:P{$lastRow}")
                         ->getAlignment()
                         ->setHorizontal(Alignment::HORIZONTAL_CENTER);
 
-                    $sheet->getStyle("K6:K{$lastRow}")
+                    $sheet->getStyle("R7:R{$lastRow}")
                         ->getAlignment()
                         ->setHorizontal(Alignment::HORIZONTAL_CENTER);
 
-                    // Bungkus teks kolom panjang
-                    foreach (['D', 'G', 'L'] as $column) {
-                        $sheet->getStyle("{$column}6:{$column}{$lastRow}")
+                    foreach (['C', 'D', 'E', 'F', 'K', 'L', 'M', 'O', 'Q'] as $column) {
+                        $sheet->getStyle("{$column}7:{$column}{$lastRow}")
                             ->getAlignment()
                             ->setWrapText(true);
                     }
 
-                    // Alignment vertikal
-                    $sheet->getStyle("A6:L{$lastRow}")
+                    $sheet->getStyle("A7:R{$lastRow}")
                         ->getAlignment()
                         ->setVertical(Alignment::VERTICAL_CENTER);
 
-                    for ($row = 6; $row <= $lastRow; $row++) {
-                        $sheet->getRowDimension($row)->setRowHeight(28);
+                    for ($row = 7; $row <= $lastRow; $row++) {
+                        $sheet->getRowDimension($row)->setRowHeight(42);
                     }
                 }
 
-                // Border tabel
-                $sheet->getStyle("A5:L{$lastRow}")
+                $sheet->getStyle("A6:R{$lastRow}")
                     ->getBorders()
                     ->getAllBorders()
                     ->setBorderStyle(Border::BORDER_THIN)
