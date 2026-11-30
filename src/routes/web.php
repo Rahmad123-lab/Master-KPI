@@ -292,7 +292,12 @@ Route::middleware(['auth', 'role:admin'])
             'updateStatus',
         ])->whereNumber('id')
           ->name('kpi-periods.update-status');
-
+        // KPI Period Calculation Settings
+        Route::put('/kpi-periods/{id}/settings', [
+            KpiPeriodController::class,
+            'updateSetting',
+        ])->whereNumber('id')
+        ->name('kpi-periods.settings.update');
         // KPI Period Detail
         Route::get('/kpi-periods/{id}', [
             KpiPeriodController::class,

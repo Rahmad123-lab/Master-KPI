@@ -100,4 +100,33 @@ class KpiAssessorMap
             'Ellyas Muda Christian Siahaan',
         ];
     }
+    /**
+ * Menentukan penilai berdasarkan periode KPI.
+ *
+ * Siklus historis:
+ * Desember 2025 - November 2026.
+ *
+ * Periode di luar siklus tersebut menggunakan
+ * kpi_supervisor_id dari data karyawan.
+ */
+public static function resolveForPeriod(
+    ?string $nik,
+    ?int $year,
+    ?int $month
+): ?string {
+    if (!$nik || !$year || !$month) {
+        return null;
+    }
+
+    $isHistoricalCycle =
+        ($year === 2025 && $month === 12) ||
+        ($year === 2026 && $month >= 1 && $month <= 11);
+
+    if (!$isHistoricalCycle) {
+        return null;
+    }
+
+    // Gunakan pemetaan NIK siklus KPI 2026.
+    return self::resolve($nik, 'Januari 2026');
+}
 }

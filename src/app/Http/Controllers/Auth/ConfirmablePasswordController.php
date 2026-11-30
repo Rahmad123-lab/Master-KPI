@@ -23,18 +23,24 @@ class ConfirmablePasswordController extends Controller
      * Confirm the user's password.
      */
     public function store(Request $request): RedirectResponse
-    {
-        if (! Auth::guard('web')->validate([
-            'email' => $request->user()->email,
-            'password' => $request->password,
-        ])) {
-            throw ValidationException::withMessages([
-                'password' => __('auth.password'),
-            ]);
-        }
-
-        $request->session()->put('auth.password_confirmed_at', time());
-
-        return redirect()->intended(route('dashboard', absolute: false));
+{
+    if (! Auth::guard('web')->validate([
+        'nik' => $request->user()->nik,
+        'password' => $request->password,
+    ])) {
+        throw ValidationException::withMessages([
+            'password' => __('auth.password'),
+        ]);
     }
+
+    $request->session()->put('auth.password_confirmed_at', time());
+
+    $dashboardRoute = $request->user()->isAdmin()
+        ? 'admin.dashboard'
+        : 'employee.dashboard';
+
+    return redirect()->intended(
+        route($dashboardRoute, absolute: false)
+    );
+}
 }

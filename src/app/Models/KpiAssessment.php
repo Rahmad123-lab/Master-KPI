@@ -9,23 +9,24 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 class KpiAssessment extends Model
 {
     protected $fillable = [
-        'kpi_period_id',
-        'user_id',
-        'assessor_id',
-        'base_score',
-        'total_score',
-        'grade',
-        'status',
-        'notes',
-        'verified_by',
-        'verified_at',
-        'published_by',
-        'published_at',
-        'created_by',
-        'revision_reason',
-        'returned_by',
-        'returned_at',
-    ];
+    'kpi_period_id',
+    'user_id',
+    'assessor_id',
+    'base_score',
+    'total_score',
+    'grade',
+    'setting_snapshot',
+    'status',
+    'notes',
+    'verified_by',
+    'verified_at',
+    'published_by',
+    'published_at',
+    'created_by',
+    'revision_reason',
+    'returned_by',
+    'returned_at',
+];
 
     protected function casts(): array
     {
@@ -35,6 +36,7 @@ class KpiAssessment extends Model
             'verified_at' => 'datetime',
             'published_at' => 'datetime',
             'returned_at' => 'datetime',
+            'setting_snapshot' => 'array',
         ];
     }
 

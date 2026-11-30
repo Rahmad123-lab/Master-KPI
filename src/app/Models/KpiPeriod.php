@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class KpiPeriod extends Model
 {
@@ -58,5 +59,15 @@ class KpiPeriod extends Model
     public function participants(): HasMany
     {
         return $this->hasMany(KpiPeriodParticipant::class, 'kpi_period_id');
+    }
+    public function setting(): HasOne
+    {
+        return $this->hasOne(KpiPeriodSetting::class, 'kpi_period_id');
+    }
+
+    public function settingHistories(): HasMany
+    {
+        return $this->hasMany(KpiSettingHistory::class, 'kpi_period_id')
+            ->latest();
     }
 }

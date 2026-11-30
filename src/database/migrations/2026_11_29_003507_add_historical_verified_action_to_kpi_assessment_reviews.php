@@ -2,12 +2,16 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
     public function up(): void
     {
+        // Perubahan ENUM hanya diperlukan pada MySQL.
+        if (DB::getDriverName() !== 'mysql') {
+            return;
+        }
+
         DB::statement("
             ALTER TABLE kpi_assessment_reviews
             MODIFY COLUMN action ENUM(
@@ -22,6 +26,11 @@ return new class extends Migration
 
     public function down(): void
     {
+        // SQLite tidak memerlukan rollback ENUM.
+        if (DB::getDriverName() !== 'mysql') {
+            return;
+        }
+
         // Jangan rollback jika nilai historical_verified sudah digunakan.
         $hasHistoricalRecords = DB::table('kpi_assessment_reviews')
             ->where('action', 'historical_verified')

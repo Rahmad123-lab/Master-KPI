@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Exports\Support\KpiAssessorMap;
 use App\Http\Controllers\Controller;
 use App\Models\KpiAssessment;
 use App\Models\KpiAssessmentReview;
@@ -23,7 +24,7 @@ class KpiAssessmentController extends Controller
     ];
 
     /**
-     * Memastikan pengguna memiliki akses ke modul KPI.
+     * Memastikan pengguna memiliki akses ke modul KPI
      */
     private function authorizeViewer(): User
     {
@@ -44,32 +45,145 @@ class KpiAssessmentController extends Controller
     }
 
     /**
-     * Query penilaian berdasarkan kewenangan pengguna.
+     * Menentukan penanggung jawab KPI karyawan berdasarkan periode.
+     *
+     * Siklus historis:
+     * Desember 2025 - November 2026 menggunakan pemetaan NIK.
+     *
+     * Periode selanjutnya:
+     * Menggunakan kpi_supervisor_id.
+     */
+    private function resolveAssessor(
+        User $employee,
+        KpiPeriod $period
+    ): ?User {
+        $assessorName = KpiAssessorMap::resolveForPeriod(
+            $employee->nik,
+            (int) $period->year,
+            (int) $period->month
+        );
+
+        /*
+         * Periode historis berdasarkan NIK.
+         */
+        if ($assessorName !== null) {
+            $query = User::query()
+                ->where('name', $assessorName)
+                ->where('role', 'employee')
+                ->where('is_kpi_assessor', true)
+                ->where('employment_status', 'active');
+
+            if ($assessorName === 'Ellyas Muda Christian Siahaan') {
+                $query->where('position', 'Deputy Department Head');
+            } else {
+                $query->where('position', 'Section Head');
+            }
+
+            return $query->first();
+        }
+
+        /*
+         * Periode baru menggunakan supervisor karyawan.
+         */
+        if (!$employee->kpi_supervisor_id) {
+            return null;
+        }
+
+        return User::query()
+            ->whereKey($employee->kpi_supervisor_id)
+            ->where('role', 'employee')
+            ->where('is_kpi_assessor', true)
+            ->where('position', 'Section Head')
+            ->where('employment_status', 'active')
+            ->first();
+    }
+
+    /**
+     * Query karyawan aktif yang dapat menjadi objek penilaian.
+     *
+     * Section Head dan Deputy tidak dimasukkan dalam daftar ini.
+     */
+    private function eligibleEmployees(User $user)
+    {
+        return User::query()
+            ->where('role', 'employee')
+            ->whereIn('department', [
+                self::DEPARTMENT,
+                'Kendali & Pengukuran',
+            ])
+            ->where('employment_status', 'active')
+            ->whereNotIn('position', [
+                'Section Head',
+                'Deputy Department Head',
+            ])
+            ->where('id', '!=', $user->id)
+            ->orderBy('name');
+    }
+
+    /**
+     * Query assessment berdasarkan kewenangan pengguna.
      *
      * Admin:
-     * Melihat seluruh assessment.
+     * Monitoring seluruh assessment.
      *
      * Section Head:
-     * Hanya melihat assessment dengan assessor_id miliknya.
+     * Assessment karyawan sesuai penanggung jawab pada periode.
      *
      * Deputy:
-     * Melihat assessment departemen Kendali dan Pengukuran
-     * serta assessment historis yang sudah diverifikasi.
+     * Assessment sesuai cakupan visibleToDeputy().
      */
     private function accessibleAssessments(User $user)
     {
         $query = KpiAssessment::query();
 
+        /*
+         * Admin hanya dapat melihat.
+         */
         if ($user->isAdmin()) {
             return $query;
         }
 
-        if ($user->isKpiSectionHead()) {
-            return $query->where('assessor_id', $user->id);
-        }
-
+        /*
+         * Deputy melihat cakupan assessment miliknya.
+         */
         if ($user->isKpiDeputyApprover()) {
             return $query->visibleToDeputy();
+        }
+
+        /*
+         * Section Head:
+         * Jangan hanya mengandalkan assessor_id.
+         * Data historis mungkin memiliki assessor_id NULL.
+         */
+        if ($user->isKpiSectionHead()) {
+            $assessments = KpiAssessment::query()
+                ->with([
+                    'employee:id,nik,kpi_supervisor_id',
+                    'period:id,year,month,period_name',
+                ])
+                ->get();
+
+            $accessibleIds = $assessments
+                ->filter(function (KpiAssessment $assessment) use ($user) {
+                    if (
+                        !$assessment->employee
+                        || !$assessment->period
+                    ) {
+                        return false;
+                    }
+
+                    $assessor = $this->resolveAssessor(
+                        $assessment->employee,
+                        $assessment->period
+                    );
+
+                    return $assessor !== null
+                        && (int) $assessor->id === (int) $user->id;
+                })
+                ->pluck('id')
+                ->all();
+
+            return $query->whereIn('id', $accessibleIds);
         }
 
         abort(
@@ -79,7 +193,7 @@ class KpiAssessmentController extends Controller
     }
 
     /**
-     * Mengambil assessment sesuai cakupan akses pengguna.
+     * Mengambil satu assessment sesuai cakupan akses pengguna.
      */
     private function findAccessibleAssessment(
         User $user,
@@ -94,24 +208,6 @@ class KpiAssessmentController extends Controller
         }
 
         return $query->firstOrFail();
-    }
-
-    /**
-     * Query karyawan aktif yang dapat dipilih Section Head.
-     *
-     * Nama departemen lama tetap diterima selama masa transisi.
-     */
-    private function eligibleEmployees(User $user)
-    {
-        return User::query()
-            ->where('role', 'employee')
-            ->whereIn('department', [
-                self::DEPARTMENT,
-                'Kendali & Pengukuran',
-            ])
-            ->where('employment_status', 'active')
-            ->where('id', '!=', $user->id)
-            ->orderBy('name');
     }
 
     /**
@@ -133,139 +229,232 @@ class KpiAssessmentController extends Controller
             ->orderByDesc('month')
             ->get();
 
-        $employees = $this->eligibleEmployees($user)
-            ->get();
+        $candidates = $this->eligibleEmployees($user)->get();
+
+        /*
+         * Menyimpan daftar periode yang dapat diakses
+         * oleh setiap karyawan.
+         */
+        $eligiblePeriodIds = [];
+        $employees = collect();
+
+        foreach ($candidates as $employee) {
+            foreach ($periods as $period) {
+                $assessor = $this->resolveAssessor(
+                    $employee,
+                    $period
+                );
+
+                if (
+                    $assessor !== null
+                    && (int) $assessor->id === (int) $user->id
+                ) {
+                    $eligiblePeriodIds[$employee->id][] = $period->id;
+                }
+            }
+
+            if (!empty($eligiblePeriodIds[$employee->id])) {
+                $employees->push($employee);
+            }
+        }
 
         return view(
             'admin.kpi-assessments.create',
-            compact('periods', 'employees')
+            compact(
+                'periods',
+                'employees',
+                'eligiblePeriodIds'
+            )
         );
     }
 
     /**
      * Membuat assessment untuk beberapa karyawan sekaligus.
      *
-     * Setiap karyawan hanya boleh memiliki satu assessment
-     * dalam satu periode.
-     *
-     * Section Head yang pertama membuat assessment
-     * menjadi assessor/penanggung jawabnya.
+     * Pemeriksaan tanggung jawab dilakukan kembali di server.
      */
-    public function store(Request $request)
-    {
-        $user = auth()->user();
+    
+public function store(Request $request)
+{
+    $user = auth()->user();
+
+    abort_unless(
+        $user instanceof User
+        && $user->isKpiSectionHead(),
+        403,
+        'Hanya Section Head yang dapat membuat penilaian KPI.'
+    );
+
+    $validated = $request->validate([
+        'period_id' => [
+            'required',
+            'integer',
+            'exists:kpi_periods,id',
+        ],
+
+        'employee_ids' => [
+            'required',
+            'array',
+            'min:1',
+        ],
+
+        'employee_ids.*' => [
+            'required',
+            'integer',
+            'distinct',
+            'exists:users,id',
+        ],
+    ], [
+        'period_id.required' => 'Periode KPI wajib dipilih.',
+        'period_id.exists' => 'Periode KPI tidak ditemukan.',
+        'employee_ids.required' => 'Pilih minimal satu karyawan.',
+        'employee_ids.min' => 'Pilih minimal satu karyawan.',
+        'employee_ids.*.distinct' =>
+            'Terdapat karyawan yang dipilih lebih dari sekali.',
+        'employee_ids.*.exists' =>
+            'Data karyawan tidak ditemukan.',
+    ]);
+
+    $period = KpiPeriod::query()
+        ->findOrFail($validated['period_id']);
+
+    /*
+     * Pembuatan assessment manual hanya berlaku
+     * untuk siklus KPI Desember 2026 dan seterusnya.
+     *
+     * Data historis tetap melalui impor Excel.
+     */
+    $is2027Cycle = (
+        (int) $period->year > 2026 ||
+        (
+            (int) $period->year === 2026
+            && (int) $period->month >= 12
+        )
+    );
+
+    if (!$is2027Cycle) {
+        return back()->with(
+            'error',
+            'Pembuatan assessment manual hanya berlaku untuk siklus KPI Desember 2026 dan seterusnya. Data historis harus melalui impor Excel.'
+        );
+    }
+
+    $employeeIds = array_map(
+        'intval',
+        $validated['employee_ids']
+    );
+
+    /*
+     * Pastikan seluruh karyawan aktif dan berasal
+     * dari departemen yang diperbolehkan.
+     */
+    $employees = $this->eligibleEmployees($user)
+        ->whereIn('id', $employeeIds)
+        ->get();
+
+    abort_unless(
+        $employees->count() === count($employeeIds),
+        422,
+        'Terdapat karyawan yang tidak aktif atau bukan anggota departemen Kendali dan Pengukuran.'
+    );
+
+    /*
+     * Validasi tanggung jawab berdasarkan periode.
+     */
+    foreach ($employees as $employee) {
+        $assessor = $this->resolveAssessor(
+            $employee,
+            $period
+        );
 
         abort_unless(
-            $user instanceof User
-            && $user->isKpiSectionHead(),
+            $assessor !== null
+            && (int) $assessor->id === (int) $user->id,
             403,
-            'Hanya Section Head yang dapat membuat penilaian KPI.'
+            "Anda tidak memiliki kewenangan menilai {$employee->name} pada periode {$period->period_name}."
         );
+    }
 
-        $validated = $request->validate([
-            'period_id' => [
-                'required',
-                'integer',
-                'exists:kpi_periods,id',
-            ],
+    $createdCount = 0;
+    $existingCount = 0;
 
-            'employee_ids' => [
-                'required',
-                'array',
-                'min:1',
-            ],
-
-            'employee_ids.*' => [
-                'required',
-                'integer',
-                'distinct',
-                'exists:users,id',
-            ],
-        ], [
-            'period_id.required' => 'Periode KPI wajib dipilih.',
-            'period_id.exists' => 'Periode KPI tidak ditemukan.',
-
-            'employee_ids.required' => 'Pilih minimal satu karyawan.',
-            'employee_ids.min' => 'Pilih minimal satu karyawan.',
-
-            'employee_ids.*.distinct' =>
-                'Terdapat karyawan yang dipilih lebih dari sekali.',
-
-            'employee_ids.*.exists' =>
-                'Data karyawan tidak ditemukan.',
-        ]);
-
-        $employeeIds = array_map(
-            'intval',
-            $validated['employee_ids']
-        );
-
+    DB::transaction(function () use (
+        $period,
+        $employees,
+        $user,
+        &$createdCount,
+        &$existingCount
+    ) {
         /*
-         * Validasi ulang di server.
-         * Tidak cukup hanya mengandalkan checkbox pada halaman.
+         * Ambil pengaturan periode dan kunci selama transaksi.
          */
-        $eligibleIds = $this->eligibleEmployees($user)
-            ->whereIn('id', $employeeIds)
-            ->pluck('id')
-            ->map(fn ($id) => (int) $id)
-            ->all();
+        $setting = $period->setting()
+            ->lockForUpdate()
+            ->first();
 
-        abort_unless(
-            count($eligibleIds) === count($employeeIds),
-            422,
-            'Terdapat karyawan yang tidak aktif atau bukan anggota departemen Kendali dan Pengukuran.'
-        );
-
-        $createdCount = 0;
-        $existingCount = 0;
-
-        DB::transaction(function () use (
-            $validated,
-            $eligibleIds,
-            $user,
-            &$createdCount,
-            &$existingCount
-        ) {
-            foreach ($eligibleIds as $employeeId) {
-                /*
-                 * firstOrCreate tidak mengubah assessment
-                 * yang sudah ada.
-                 *
-                 * assessor_id hanya diisi saat assessment
-                 * benar-benar baru dibuat.
-                 */
-                $assessment = KpiAssessment::firstOrCreate(
-                    [
-                        'kpi_period_id' => $validated['period_id'],
-                        'user_id' => $employeeId,
-                    ],
-                    [
-                        'assessor_id' => $user->id,
-                        'base_score' => 100,
-                        'total_score' => 100,
-                        'status' => 'draft',
-                        'created_by' => $user->id,
-                    ]
-                );
-
-                if ($assessment->wasRecentlyCreated) {
-                    $createdCount++;
-                } else {
-                    $existingCount++;
-                }
-            }
-        }, 3);
-
-        $message = "{$createdCount} assessment berhasil dibuat.";
-
-        if ($existingCount > 0) {
-            $message .= " {$existingCount} assessment dilewati karena sudah tersedia pada periode tersebut.";
+        if (!$setting) {
+            throw new \RuntimeException(
+                "Pengaturan KPI periode {$period->period_name} belum tersedia. Silakan atur pengaturan periode terlebih dahulu."
+            );
         }
 
-        return redirect()
-            ->route('kpi-assessments.index')
-            ->with('success', $message);
+        /*
+         * Ambil nilai dasar dari pengaturan periode.
+         */
+        $baseScore = $setting->base_score;
+
+        /*
+         * Snapshot menyimpan konfigurasi yang digunakan
+         * ketika assessment dibuat.
+         */
+        $settingSnapshot = [
+            'base_score' => $baseScore,
+            'minimum_score' => $setting->minimum_score,
+            'maximum_score' => $setting->maximum_score,
+            'rounding_precision' => $setting->rounding_precision,
+            'rounding_mode' => $setting->rounding_mode,
+            'allow_score_above_base' => $setting->allow_score_above_base,
+            'formula_version' => $setting->formula_version,
+            'captured_at' => now()->toIso8601String(),
+        ];
+
+        foreach ($employees as $employee) {
+            /*
+             * Assessment lama tidak ditimpa.
+             */
+            $assessment = KpiAssessment::firstOrCreate(
+                [
+                    'kpi_period_id' => $period->id,
+                    'user_id' => $employee->id,
+                ],
+                [
+                    'assessor_id' => $user->id,
+                    'base_score' => $baseScore,
+                    'total_score' => $baseScore,
+                    'setting_snapshot' => $settingSnapshot,
+                    'status' => 'draft',
+                    'created_by' => $user->id,
+                ]
+            );
+
+            if ($assessment->wasRecentlyCreated) {
+                $createdCount++;
+            } else {
+                $existingCount++;
+            }
+        }
+    }, 3);
+
+    $message = "{$createdCount} assessment berhasil dibuat.";
+
+    if ($existingCount > 0) {
+        $message .= " {$existingCount} assessment dilewati karena sudah tersedia pada periode tersebut.";
     }
+
+    return redirect()
+        ->route('kpi-assessments.index')
+        ->with('success', $message);
+}
 
     /**
      * Menampilkan daftar penilaian KPI.
@@ -334,25 +523,23 @@ class KpiAssessmentController extends Controller
             $query->whereHas(
                 'employee',
                 function ($employeeQuery) use ($search) {
-                    $employeeQuery->where(
-                        function ($q) use ($search) {
-                            $q->where(
-                                'name',
-                                'like',
-                                "%{$search}%"
-                            )->orWhere(
-                                'nik',
-                                'like',
-                                "%{$search}%"
-                            );
-                        }
-                    );
+                    $employeeQuery->where(function ($q) use ($search) {
+                        $q->where(
+                            'name',
+                            'like',
+                            "%{$search}%"
+                        )->orWhere(
+                            'nik',
+                            'like',
+                            "%{$search}%"
+                        );
+                    });
                 }
             );
         }
 
         /*
-         * Statistik mengikuti filter dan cakupan akses pengguna.
+         * Statistik mengikuti filter dan cakupan akses.
          */
         $statistics = [
             'total' => (clone $query)->count(),

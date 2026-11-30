@@ -8,19 +8,21 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::table('kpi_assessments', function (Blueprint $table) {
-            $table->foreignId('assessor_id')
-                ->nullable()
-                ->after('user_id')
-                ->constrained('users')
-                ->nullOnDelete();
-        });
+        if (! Schema::hasColumn('users', 'is_kpi_assessor')) {
+            Schema::table('users', function (Blueprint $table) {
+                $table->boolean('is_kpi_assessor')
+                    ->default(false)
+                    ->after('employment_status');
+            });
+        }
     }
 
     public function down(): void
     {
-        Schema::table('kpi_assessments', function (Blueprint $table) {
-            $table->dropConstrainedForeignId('assessor_id');
-        });
+        if (Schema::hasColumn('users', 'is_kpi_assessor')) {
+            Schema::table('users', function (Blueprint $table) {
+                $table->dropColumn('is_kpi_assessor');
+            });
+        }
     }
 };

@@ -26,11 +26,46 @@ class UserFactory extends Factory
     {
         return [
             'name' => fake()->name(),
+            'nik' => fake()->unique()->numerify('28B#########'),
             'email' => fake()->unique()->safeEmail(),
             'email_verified_at' => now(),
             'password' => static::$password ??= Hash::make('password'),
+            'role' => 'employee',
+            'employment_status' => 'active',
+            'must_change_password' => false,
+            'is_kpi_assessor' => false,
             'remember_token' => Str::random(10),
         ];
+    }
+
+    /**
+     * Indicate that the model should be an admin.
+     */
+    public function admin(): static
+    {
+        return $this->state(fn (array $attributes) => [
+            'role' => 'admin',
+        ]);
+    }
+
+    /**
+     * Indicate that the employee is inactive.
+     */
+    public function resigned(): static
+    {
+        return $this->state(fn (array $attributes) => [
+            'employment_status' => 'resigned',
+        ]);
+    }
+
+    /**
+     * Indicate that the employee must change password.
+     */
+    public function mustChangePassword(): static
+    {
+        return $this->state(fn (array $attributes) => [
+            'must_change_password' => true,
+        ]);
     }
 
     /**
