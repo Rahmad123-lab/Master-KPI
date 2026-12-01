@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Exports\Support\KpiAssessorMap;
 use App\Models\KpiPointRequest;
 use App\Models\KpiPointRule;
 use App\Models\KpiPeriod;
@@ -12,16 +13,17 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
-use Illuminate\Validation\Rule;
+use Illuminate\Http\UploadedFile;
 
 class KpiPointRequestController extends Controller
 {
     /**
-     * Memeriksa apakah pengguna adalah Section Head.
+     * Memeriksa apakah pengguna adalah Section Head
+     * yang aktif dan memiliki kewenangan KPI.
      */
     private function isSectionHead(User $user): bool
     {
-        return $user->position === 'Section Head';
+        return $user->isKpiSectionHead();
     }
 
     /**
@@ -29,7 +31,7 @@ class KpiPointRequestController extends Controller
      */
     private function isDeputyApprover(User $user): bool
     {
-        return $user->position === 'Deputy Department Head'
+        return $user->isKpiDeputyApprover()
             && $user->nik === '28B09140472';
     }
 
@@ -38,7 +40,7 @@ class KpiPointRequestController extends Controller
      */
     private function isAdmin(User $user): bool
     {
-        return $user->role === 'admin';
+        return $user->isAdmin();
     }
 
     /**
@@ -54,6 +56,42 @@ class KpiPointRequestController extends Controller
                 'Section Head',
                 'Deputy Department Head',
             ]);
+    }
+
+    /**
+     * Memeriksa tanggung jawab Section Head terhadap karyawan
+     * berdasarkan periode KPI.
+     *
+     * Siklus historis Desember 2025 - November 2026:
+     * menggunakan KpiAssessorMap.
+     *
+     * Periode di luar siklus historis:
+     * menggunakan kpi_supervisor_id.
+     */
+    private function isResponsibleForEmployee(
+        User $sectionHead,
+        User $employee,
+        KpiPeriod $period
+    ): bool {
+        if (!$this->isSectionHead($sectionHead)) {
+            return false;
+        }
+
+        $mappedAssessor = KpiAssessorMap::resolveForPeriod(
+            $employee->nik,
+            (int) $period->year,
+            (int) $period->month
+        );
+
+        // Periode historis menggunakan mapping tetap.
+        if ($mappedAssessor !== null) {
+            return Str::lower(trim($mappedAssessor))
+                === Str::lower(trim($sectionHead->name));
+        }
+
+        // Periode baru menggunakan supervisor pada master karyawan.
+        return (int) $employee->kpi_supervisor_id
+            === (int) $sectionHead->id;
     }
 
     /**
@@ -74,6 +112,7 @@ class KpiPointRequestController extends Controller
         ])->latest();
 
         if ($this->isSectionHead($user)) {
+            // Section Head hanya melihat pengajuan miliknya.
             $query->where('submitted_by', $user->id);
 
         } elseif ($this->isDeputyApprover($user)) {
@@ -129,7 +168,41 @@ class KpiPointRequestController extends Controller
             ->orderByDesc('month')
             ->get();
 
+        /*
+         * Ambil seluruh karyawan yang memenuhi kriteria penerima.
+         */
+        $employeePool = $this->eligibleEmployees()
+            ->get([
+                'id',
+                'nik',
+                'name',
+                'position',
+                'kpi_supervisor_id',
+            ]);
+
+        /*
+         * Tampilkan hanya karyawan yang menjadi tanggung jawab
+         * Section Head pada minimal satu periode yang tersedia.
+         */
+        $eligibleEmployeeIds = $employeePool
+            ->filter(function (User $employee) use ($user, $periods) {
+                return $periods->contains(
+                    function (KpiPeriod $period) use ($user, $employee) {
+                        return $this->isResponsibleForEmployee(
+                            $user,
+                            $employee,
+                            $period
+                        );
+                    }
+                );
+            })
+            ->pluck('id');
+
+        /*
+         * Ambil data karyawan untuk dropdown form.
+         */
         $employees = $this->eligibleEmployees()
+            ->whereIn('id', $eligibleEmployeeIds)
             ->orderBy('name')
             ->get([
                 'id',
@@ -248,6 +321,23 @@ class KpiPointRequestController extends Controller
         }
 
         /*
+         * Pastikan karyawan merupakan tanggung jawab
+         * Section Head untuk periode yang dipilih.
+         */
+        if (!$this->isResponsibleForEmployee(
+            $user,
+            $employee,
+            $period
+        )) {
+            return back()
+                ->withInput()
+                ->with(
+                    'error',
+                    'Anda tidak memiliki kewenangan mengajukan point KPI untuk karyawan ini pada periode tersebut.'
+                );
+        }
+
+        /*
          * Pastikan aturan point masih aktif.
          */
         $rule = KpiPointRule::query()
@@ -342,6 +432,9 @@ class KpiPointRequestController extends Controller
                 );
 
         } catch (\Throwable $e) {
+            /*
+             * Hapus file jika transaksi gagal.
+             */
             foreach ($uploadedFiles as $path) {
                 Storage::disk('local')->delete($path);
             }
@@ -457,6 +550,27 @@ class KpiPointRequestController extends Controller
             if ($lockedRequest->status !== 'draft') {
                 abort(422, 'Pengajuan sudah diproses.');
             }
+
+            /*
+             * Periksa kembali penanggung jawab sebelum pengajuan dikirim.
+             */
+            $employee = User::findOrFail(
+                $lockedRequest->employee_id
+            );
+
+            $period = KpiPeriod::findOrFail(
+                $lockedRequest->kpi_period_id
+            );
+
+            abort_unless(
+                $this->isResponsibleForEmployee(
+                    $user,
+                    $employee,
+                    $period
+                ),
+                403,
+                'Anda tidak lagi memiliki kewenangan mengirim pengajuan untuk karyawan ini.'
+            );
 
             $lockedRequest->update([
                 'status' => 'submitted',
@@ -715,4 +829,118 @@ class KpiPointRequestController extends Controller
             $evidence->file_name
         );
     }
+
+public function test_section_head_can_upload_multiple_valid_evidence_files(): void
+{
+    $files = [
+        UploadedFile::fake()->image('evidence.jpg'),
+        UploadedFile::fake()->image('evidence.png'),
+        UploadedFile::fake()->create(
+            'evidence.pdf',
+            100,
+            'application/pdf'
+        ),
+    ];
+
+    $payload = array_merge(
+        $this->requestPayload($this->employee),
+        ['evidences' => $files]
+    );
+
+    $this->actingAs($this->dede)
+        ->post('/kpi-point-requests', $payload)
+        ->assertRedirect('/kpi-point-requests')
+        ->assertSessionHasNoErrors();
+
+    $request = KpiPointRequest::where(
+        'submitted_by',
+        $this->dede->id
+    )->latest('id')->firstOrFail();
+
+    $evidences = KpiPointEvidence::where(
+        'kpi_point_request_id',
+        $request->id
+    )->get();
+
+    $this->assertCount(3, $evidences);
+
+    foreach ($evidences as $evidence) {
+        Storage::disk('local')->assertExists($evidence->file_path);
+
+        $this->assertEquals($this->dede->id, $evidence->uploaded_by);
+    }
+}
+
+public function test_upload_rejects_disallowed_file_format(): void
+{
+    $payload = array_merge(
+        $this->requestPayload($this->employee),
+        [
+            'evidences' => [
+                UploadedFile::fake()->create(
+                    'malicious.txt',
+                    100,
+                    'text/plain'
+                ),
+            ],
+        ]
+    );
+
+    $this->actingAs($this->dede)
+        ->post('/kpi-point-requests', $payload)
+        ->assertSessionHasErrors('evidences.0');
+
+    $this->assertDatabaseMissing('kpi_point_requests', [
+        'submitted_by' => $this->dede->id,
+    ]);
+}
+
+public function test_upload_rejects_more_than_ten_files(): void
+{
+    $files = [];
+
+    for ($i = 1; $i <= 11; $i++) {
+        $files[] = UploadedFile::fake()->image(
+            "evidence-{$i}.jpg"
+        );
+    }
+
+    $payload = array_merge(
+        $this->requestPayload($this->employee),
+        ['evidences' => $files]
+    );
+
+    $this->actingAs($this->dede)
+        ->post('/kpi-point-requests', $payload)
+        ->assertSessionHasErrors('evidences');
+
+    $this->assertDatabaseMissing('kpi_point_requests', [
+        'submitted_by' => $this->dede->id,
+    ]);
+}
+
+public function test_upload_rejects_file_larger_than_five_mb(): void
+{
+    $payload = array_merge(
+        $this->requestPayload($this->employee),
+        [
+            'evidences' => [
+                UploadedFile::fake()->create(
+                    'large-evidence.pdf',
+                    5121,
+                    'application/pdf'
+                ),
+            ],
+        ]
+    );
+
+    $this->actingAs($this->dede)
+        ->post('/kpi-point-requests', $payload)
+        ->assertSessionHasErrors('evidences.0');
+
+    $this->assertDatabaseMissing('kpi_point_requests', [
+        'submitted_by' => $this->dede->id,
+    ]);
+}
+
 }
